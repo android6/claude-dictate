@@ -102,6 +102,7 @@ IndState.text := "… starting"
 IndState.color := "E0B050"
 CreateIndicator()
 WatchDisplayChanges()
+KeepIndicatorOnTop()
 
 if !StartClaudeWindow() {
     MsgBox "Could not start the Claude Code window.", "claude-dictate", "Iconx"
@@ -262,12 +263,23 @@ CreateIndicator() {
     ; Lay it out hidden first to learn its real (DPI-scaled) size, then place it.
     Indicator.Show("Hide")
     WinGetPos , , &w, &h, Indicator
-    MonitorGetWorkArea(MonitorGetPrimary(), &left, &top, &right, &bottom)
-    ; A dragged position saved in dictate.ini wins over the defaults at the top.
-    xPct := IniRead(StateIni, "indicator", "xPercent", IndicatorXPercent)
-    yPct := IniRead(StateIni, "indicator", "yPercent", IndicatorYPercent)
-    x := Max(left, Min(left + (right - left) * xPct / 100, right - w))
-    y := Max(top,  Min(top + (bottom - top) * yPct / 100, bottom - h))
+    ; The place it was dragged to, in pixels of the whole desktop, while it is
+    ; on one of the connected screens. Otherwise (never dragged, or that screen
+    ; is disconnected) the default from the settings: percent of the primary
+    ; work area. As in gisper's overlay, a saved place that is off every screen
+    ; is replaced by that default one in dictate.ini.
+    x := IniRead(StateIni, "indicator", "x", "")
+    y := IniRead(StateIni, "indicator", "y", "")
+    saved := (x != "" && y != "")
+    if (!saved || !IndicatorVisibleAt(x, y, w, h)) {
+        MonitorGetWorkArea(MonitorGetPrimary(), &left, &top, &right, &bottom)
+        x := Round(Max(left, Min(left + (right - left) * IndicatorXPercent / 100, right - w)))
+        y := Round(Max(top,  Min(top + (bottom - top) * IndicatorYPercent / 100, bottom - h)))
+        if saved {
+            IniWrite x, StateIni, "indicator", "x"
+            IniWrite y, StateIni, "indicator", "y"
+        }
+    }
     Indicator.Show("NoActivate x" Round(x) " y" Round(y))
     WinSetTransparent IndicatorOpacity, Indicator
     ; Rounded corners: DWMWA_WINDOW_CORNER_PREFERENCE (33) = DWMWCP_ROUND (2).
@@ -287,14 +299,32 @@ OnIndicatorMouseDown(wParam, lParam, msg, hwnd) {
     PostMessage 0x00A1, 2, 0, , Indicator      ; WM_NCLBUTTONDOWN, HTCAPTION
 }
 
-; Drag finished: remember where it landed (percent of the primary work area).
+; Drag finished: remember where it landed, in pixels of the whole desktop.
+; Not relative to the primary screen: a screen left of it has negative
+; coordinates, and clamping those to the primary screen stuck the indicator
+; to its left edge.
 OnIndicatorMoved(wParam, lParam, msg, hwnd) {
     if (hwnd != Indicator.Hwnd)
         return
     WinGetPos &x, &y, , , Indicator
-    MonitorGetWorkArea(MonitorGetPrimary(), &left, &top, &right, &bottom)
-    IniWrite Round((x - left) * 100 / (right - left), 2), StateIni, "indicator", "xPercent"
-    IniWrite Round((y - top) * 100 / (bottom - top), 2), StateIni, "indicator", "yPercent"
+    IniWrite x, StateIni, "indicator", "x"
+    IniWrite y, StateIni, "indicator", "y"
+}
+
+; Whether the indicator at x, y shows at least 20 px of itself both ways on
+; one of the connected screens: enough to see it and grab it. The check is the
+; one in gisper's overlay, made per screen rather than on the box around all
+; screens: that box also covers corners with no screen in them (the laptop is
+; lower than the Dell).
+IndicatorVisibleAt(x, y, w, h) {
+    Loop MonitorGetCount() {
+        MonitorGet(A_Index, &left, &top, &right, &bottom)
+        seenWidth := Min(x + w, right) - Max(x, left)
+        seenHeight := Min(y + h, bottom) - Max(y, top)
+        if (seenWidth >= Min(20, w) && seenHeight >= Min(20, h))
+            return true
+    }
+    return false
 }
 
 ; Monitors, resolution, DPI or work area changed (laptop <-> external screen,
@@ -308,6 +338,23 @@ WatchDisplayChanges() {
 
 OnDisplayChange(*) {
     SetTimer RebuildIndicator, -500
+}
+
+; +AlwaysOnTop is set once, and Windows sometimes drops the indicator below
+; other windows (a window going full screen, Explorer restarting, a monitor
+; going away), even leaving its topmost flag set, so the indicator is not told.
+; So every time any window comes to the foreground, the indicator is put back
+; on top: an event, not a timer. The idea is from gisper's overlay.
+KeepIndicatorOnTop() {
+    static callback := CallbackCreate(OnForegroundChange, "F", 7)
+    ; EVENT_SYSTEM_FOREGROUND (3); WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS (0 | 2)
+    DllCall("SetWinEventHook", "uint", 3, "uint", 3, "ptr", 0, "ptr", callback, "uint", 0, "uint", 0, "uint", 2, "ptr")
+}
+
+OnForegroundChange(hook, event, hwnd, idObject, idChild, thread, time) {
+    ; HWND_TOPMOST (-1); SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE (0x13): only the z-order, the focus stays.
+    ; try: during a rebuild the indicator window is briefly gone.
+    try DllCall("SetWindowPos", "ptr", Indicator.Hwnd, "ptr", -1, "int", 0, "int", 0, "int", 0, "int", 0, "uint", 0x13)
 }
 
 RebuildIndicator() {

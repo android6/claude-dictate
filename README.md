@@ -152,6 +152,10 @@ On every start the launcher takes the first that applies:
    always in the background. The script turns this throttling off for Claude Code and its
    console (`SetProcessInformation`, `ProcessPowerThrottling`), so that a long pause does
    not slow down the start of a recording.
+10. Windows sometimes drops the indicator below other windows (a window going full screen,
+    Explorer restarting, a monitor going away) while its "always on top" flag stays set.
+    So every time any window comes to the foreground, the script puts the indicator back
+    on top (`SetWinEventHook`, `EVENT_SYSTEM_FOREGROUND`); the focus is not touched.
 
 ## Limitations
 
