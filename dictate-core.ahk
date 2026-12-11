@@ -35,7 +35,7 @@ global IndicatorXPercent := Cfg("indicatorXPercent", 90)
 global IndicatorYPercent := Cfg("indicatorYPercent", 90)
 global IndicatorOpacity  := Cfg("indicatorOpacity", 170)
 global IndicatorBorder   := Cfg("indicatorBorder", 0x909090)
-global RecLimitSec       := Cfg("recLimitSec", 120)
+global RecLimitSec       := Cfg("recLimitSec", 600)
 global RecWarnSec        := Cfg("recWarnSec", 10)
 global RecForceStopAt    := Cfg("recForceStopAt", -15)
 
@@ -384,9 +384,11 @@ IndicatorIdle() {
         SetIndicator("○ ready", "A0A0A0")
 }
 
-; Recording countdown: "● REC 1:53" from RecLimitSec down to zero, updated every
-; second; the last RecWarnSec seconds are shown in the warning colour. At zero
-; the recording is finished exactly as if Ctrl+Space had been pressed again.
+; Recording countdown: "● REC 09:53" from RecLimitSec down to zero, updated every
+; second; the last RecWarnSec seconds are shown in the warning colour. Minutes
+; have two digits, so the centred text does not shift when 10:00 turns into 09:59.
+; At RecForceStopAt the recording is finished exactly as if Ctrl+Space had been
+; pressed again.
 StartRecClock() {
     global RecStartTick, MicSeen
     RecStartTick := A_TickCount
@@ -519,8 +521,10 @@ RecTick() {
     ; finish or cancel the recording; then the rest of this tick is stale.
     if !Recording
         return
-    ; Claude Code stopped and submitted on its own (15 s of silence or its
-    ; 2-minute cap): the hook has already written the file, so just paste it.
+    ; Claude Code submitted on its own: the hook has already written the file,
+    ; so just paste it. Versions before 2.1.332 did so after 15 s of silence and
+    ; at their 2-minute cap; newer ones stop after 60 s without new words or at
+    ; 10 minutes and keep the text unsent, which is the microphone-off branch below.
     if FileExist(OutFile) {
         StopRecClock()
         ClaudeSubmittedItself()
@@ -561,7 +565,7 @@ RecTick() {
     }
     ; green while recording, red for the last RecWarnSec seconds and past zero
     a := Abs(left)
-    SetIndicator("● REC " (left < 0 ? "-" : "") (a // 60) ":" Format("{:02}", Mod(a, 60)), (left <= RecWarnSec) ? "FF4040" : "60C060")
+    SetIndicator("● REC " (left < 0 ? "-" : "") Format("{:02}", a // 60) ":" Format("{:02}", Mod(a, 60)), (left <= RecWarnSec) ? "FF4040" : "60C060")
 }
 
 ; ---- Claude Code window -------------------------------------------
@@ -758,7 +762,7 @@ EmptyClaudeInput() {
     LogEvent("could not empty Claude Code's input, starting anyway")
 }
 
-; Second press (or the countdown reaching zero): stop, wait for the hook, paste.
+; Second press (or the countdown reaching RecForceStopAt): stop, wait for the hook, paste.
 ; Every way a recording ends sets Busy until the text is pasted: a Ctrl+Space
 ; pressed meanwhile is ignored instead of starting a
 ; new recording on top (it would take over TargetHwnd and delete the hook file).
@@ -813,9 +817,10 @@ ClaudeSubmittedItself() {
         Busy := false
 }
 
-; Claude Code auto-submits transcripts of 3+ words. Shorter ones stay in the
-; input, so if nothing arrives we press Enter once and wait again (on an empty
-; input Enter does nothing).
+; Claude Code auto-submits transcripts of 3+ words on the second Space. Shorter
+; ones stay in the input, and so does the text of a recording that stopped by
+; itself (since 2.1.332), so if nothing arrives we press Enter once and wait
+; again (on an empty input Enter does nothing).
 WaitForTextOrEnter(firstMs, secondMs) {
     text := WaitForText(firstMs)
     if (text = "") {

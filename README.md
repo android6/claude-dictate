@@ -48,8 +48,9 @@ closes together with the script.
 
 Outside of a recording the script does not touch Escape. The clipboard is restored after pasting.
 
-Claude Code stops a recording by itself after 15 seconds of silence and after two minutes;
-in both cases the text is pasted automatically. A completely silent recording gives `No speech`.
+Claude Code stops a recording by itself after 60 seconds without new words and after
+10 minutes (before version 2.1.332: 15 seconds and two minutes); in both cases the text is
+pasted automatically. A completely silent recording gives `No speech`.
 
 The indicator can be dragged with the mouse; the position is remembered. Right-click on it
 or on the tray icon opens the menu: profiles (check mark on the current one, click to switch),
@@ -60,7 +61,7 @@ console window mode (hidden, minimized, visible), `Autostart` (check mark = shor
 |---|---|
 | `○ ready` | ready |
 | `↻ updated` (yellow) | ready; Claude Code updated itself in the background, the old version keeps running until `Reload` |
-| `● REC 1:53` | recording, countdown to two minutes, last 10 seconds in red |
+| `● REC 09:53` | recording, countdown from 10 minutes, last 10 seconds in red |
 | `… process` | recording stopped, waiting for the text |
 | `✓ pasted` | pasted |
 | `✕ ESC` | cancelled |
@@ -163,7 +164,7 @@ On every start the launcher takes the first that applies:
   with English terms is recognized poorly. Claude Code has no custom vocabulary.
 - Windows only. On macOS the hook scheme works the same, but AutoHotkey has to be replaced
   by Hammerspoon and posting keys to a window by tmux.
-- At most two minutes per recording, a Claude Code limit.
+- At most 10 minutes per recording, a Claude Code limit (two minutes before version 2.1.332).
 
 ## License
 
