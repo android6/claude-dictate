@@ -52,6 +52,13 @@ Claude Code stops a recording by itself after 60 seconds without new words and a
 10 minutes (before version 2.1.332: 15 seconds and two minutes); in both cases the text is
 pasted automatically. A completely silent recording gives `No speech`.
 
+Claude Code's recognition runs on Anthropic's servers and sometimes never returns the final
+text; such failures come in runs. So while recording the script reads the words Claude Code
+shows in its input as you speak, and the loudness on the microphone. Sound with no words for a
+few seconds cancels the recording at once with the error `No words`; no signal at all from the
+microphone, with `No sound`. Silence with ordinary noise is not an error.
+If the final text does not come, the words shown while recording are pasted.
+
 The indicator can be dragged with the mouse; the position is remembered. Right-click on it
 or on the tray icon opens the menu: profiles (check mark on the current one, click to switch),
 console window mode (hidden, minimized, visible), `Autostart` (check mark = shortcut
@@ -65,6 +72,8 @@ console window mode (hidden, minimized, visible), `Autostart` (check mark = shor
 | `… process` | recording stopped, waiting for the text |
 | `✓ pasted` | pasted |
 | `✕ ESC` | cancelled |
+| `No words` | the microphone hears sound but no words for 3 seconds: recognition is not answering, the recording is cancelled |
+| `No sound` | the microphone is on but gives no signal at all, not even noise: the audio does not reach Claude Code, the recording is cancelled |
 | `No speech` / `No text` / `No mic` / `No Claude` | error, see `dictate.log` |
 
 ## Settings

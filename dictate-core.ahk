@@ -31,6 +31,7 @@ global ClaudeExe         := Cfg("claudeExe", "")            ; "" = look up claud
 global HotkeyToggle      := Cfg("hotkey", "^Space")         ; start / stop and paste
 global HotkeyCancel      := Cfg("cancelKey", "Escape")      ; abort, only while recording
 global WindowMode        := Cfg("windowMode", "visible")    ; hidden | minimized | visible
+global ClaudeDebugFile   := Cfg("claudeDebugFile", "")      ; "" = Claude Code writes no debug log
 global IndicatorXPercent := Cfg("indicatorXPercent", 90)
 global IndicatorYPercent := Cfg("indicatorYPercent", 90)
 global IndicatorOpacity  := Cfg("indicatorOpacity", 170)
@@ -38,6 +39,10 @@ global IndicatorBorder   := Cfg("indicatorBorder", 0x909090)
 global RecLimitSec       := Cfg("recLimitSec", 600)
 global RecWarnSec        := Cfg("recWarnSec", 10)
 global RecForceStopAt    := Cfg("recForceStopAt", -15)
+global SoundLevel        := Cfg("soundLevel", 0.05)
+global NoWordsErrorSec   := Cfg("noWordsErrorSec", 3)
+global NoSoundErrorSec   := Cfg("noSoundErrorSec", 2)
+global DeadLevel         := Cfg("deadLevel", 0.003)
 
 Cfg(key, default) {
     return IniRead(StateIni, "settings", key, default)
@@ -56,6 +61,11 @@ global Recording   := false
 global Busy        := false    ; a stopped recording is being collected and pasted
 global RecStartTick := 0       ; A_TickCount when the current recording started
 global MicSeen     := false    ; the microphone was observed in use during this recording
+global LiveText    := ""       ; the words Claude Code last showed in its input during this recording
+global SoundTick   := 0        ; A_TickCount when sound was first heard on the microphone, 0 = not yet
+global SoundLevels := ""       ; the microphone levels read until then, for the log
+global AudioAlive  := false    ; the microphone gave any signal (above DeadLevel) since it came on
+global MicOnTick   := 0        ; A_TickCount when the microphone was first seen in use
 global ClaudePid   := 0        ; process id of claude.exe inside that console
 global ClaudeStartPath := ""   ; path of that binary when the window was started
 global ClaudeUpdated := false  ; Claude Code replaced its binary while running; Reload pending
@@ -390,17 +400,76 @@ IndicatorIdle() {
 ; At RecForceStopAt the recording is finished exactly as if Ctrl+Space had been
 ; pressed again.
 StartRecClock() {
-    global RecStartTick, MicSeen
+    global RecStartTick, MicSeen, LiveText, SoundTick, SoundLevels, AudioAlive
     RecStartTick := A_TickCount
     MicSeen := false
+    LiveText := ""
+    SoundTick := 0
+    SoundLevels := ""
+    AudioAlive := false
     RecTick()
     SetTimer RecTick, 1000
     SetTimer WatchMicStart, 100
+    SetTimer WatchSpeech, 200
 }
 
 StopRecClock() {
     SetTimer RecTick, 0
     SetTimer WatchMicStart, 0
+    SetTimer WatchSpeech, 0
+}
+
+; Until the first words show up, two failures are told apart from silence,
+; each within seconds of the start rather than after the whole dictation:
+;   no signal at all from the microphone NoSoundErrorSec after it came on:
+;     the audio reaching Claude Code is dead (a live microphone in a quiet room
+;     still shows a little noise, above DeadLevel);
+;   sound, but no words NoWordsErrorSec after it: recognition is not answering.
+; Noise with no sound yet is silence: you have not started speaking.
+; The levels read until the first sound or the first words go to the log.
+; Each check judges only what was actually read: a level that could not be
+; measured (-1) or an input box that could not be read decides nothing.
+WatchSpeech() {
+    global SoundTick, SoundLevels, AudioAlive
+    if !Recording || LiveText != "" {
+        SetTimer WatchSpeech, 0
+        return
+    }
+    if !SoundTick {
+        peak := ClaudeMicPeak()
+        SoundLevels .= " " Round(peak, 3)
+    }
+    ; The words are read after the level, right before the decision: the
+    ; countdown timer can read them meanwhile and the recording can end.
+    inputRead := WatchLiveWords()
+    if (LiveText != "" || !Recording || !inputRead)
+        return
+    if !SoundTick {
+        if (peak < 0)
+            return
+        if (MicSeen && peak >= DeadLevel)
+            AudioAlive := true
+        if (peak >= SoundLevel) {
+            SoundTick := A_TickCount
+            LogEvent("sound on the mic " (SoundTick - RecStartTick) " ms after the Space, levels" SoundLevels)
+        } else if (MicSeen && !AudioAlive && A_TickCount - MicOnTick >= NoSoundErrorSec * 1000)
+            CancelFailedRecording("No sound", "no signal from the mic " NoSoundErrorSec " s after it came on, levels" SoundLevels)
+        return
+    }
+    if (A_TickCount - SoundTick >= NoWordsErrorSec * 1000)
+        CancelFailedRecording("No words", "no words on screen " NoWordsErrorSec " s after the first sound")
+}
+
+; The recording is lost anyway: it is cancelled at once (Escape in Claude Code
+; submits nothing) and the error shows in red, so you stop speaking into it.
+CancelFailedRecording(label, reason) {
+    global Recording
+    Recording := false
+    StopRecClock()
+    SendToClaude("{Escape}")
+    LogEvent(reason ", recording cancelled")
+    LogMicDiagnostics()
+    SetIndicator(label, "E05050", 3000)
 }
 
 ; Until the microphone comes on, it is checked every 100 ms rather than only
@@ -417,11 +486,31 @@ WatchMicStart() {
 ; The first sight of the microphone in use during a recording, logged with
 ; the time since the Space that started it.
 MarkMicOn() {
-    global MicSeen
+    global MicSeen, MicOnTick
     if MicSeen
         return
     MicSeen := true
-    LogEvent("mic came on " (A_TickCount - RecStartTick) " ms after the Space")
+    MicOnTick := A_TickCount
+    session := ClaudeMicSession()
+    LogEvent("mic came on " (MicOnTick - RecStartTick) " ms after the Space" (session ? ": " session.mic : ""))
+}
+
+; Claude Code shows the words in its input box while you speak (dimmed until
+; they are final). They show that its recognition answers, and they are the
+; text to paste if the final transcript never comes. The first sight is logged
+; with the time since the Space, as the microphone start is.
+; After the words Claude Code draws the sound level as one block character
+; (▁ to █, U+2581..U+2588), alone while nothing is recognised yet; it is not text.
+; True if the input box was found on screen, so "no words" is a real reading.
+WatchLiveWords() {
+    global LiveText
+    text := RTrim(RegExReplace(ClaudeInputText(, &boxFound), "[\x{2581}-\x{2588}]+$"))
+    if (text = "")
+        return boxFound
+    if (LiveText = "")
+        LogEvent("first words on screen " (A_TickCount - RecStartTick) " ms after the Space: " SubStr(text, 1, 60) (SoundTick ? "" : ", levels" SoundLevels))
+    LiveText := text
+    return true
 }
 
 ; Is Claude Code recording right now? Asked from the Windows audio system (Core
@@ -432,16 +521,32 @@ MarkMicOn() {
 ; since the Windows updates of October 2026 it is no longer written for
 ; ordinary (non-Store) programs.
 MicInUse() {
-    if !ClaudePid
-        return false
-    for session in AudioCaptureSessions()
-        if (session.pid = ClaudePid && session.state = 1)
-            return true
-    return false
+    return ClaudeMicSession() != 0
 }
 
-; Audio sessions on all active microphones, of every program: {pid, state},
-; state 0 inactive, 1 active (recording), 2 expired.
+; The active session of Claude Code on a microphone, 0 if it is not recording.
+ClaudeMicSession() {
+    if !ClaudePid
+        return 0
+    for session in AudioCaptureSessions()
+        if (session.pid = ClaudePid && session.state = 1)
+            return session
+    return 0
+}
+
+; Loudness on the microphone Claude Code is recording from, 0..1; -1 when it
+; is not recording or the level could not be measured.
+ClaudeMicPeak() {
+    session := ClaudeMicSession()
+    return session ? session.peak : -1
+}
+
+; Audio sessions on all active microphones, of every program: {pid, state, peak, mic},
+; state 0 inactive, 1 active (recording), 2 expired; peak is the loudness the
+; microphone hears right now, 0..1, the same for every session on it
+; (IAudioMeterInformation of the microphone; it measures only while something
+; records), -1 if it could not be measured; mic is the microphone's name as in
+; the Windows sound settings.
 AudioCaptureSessions() {
     list := []
     ; Every interface pointer goes into a ComValue(13, 0) wrapper, which releases
@@ -456,11 +561,33 @@ AudioCaptureSessions() {
         ComCall(3, devices, "uint*", &deviceCount := 0)
         managerIid := Buffer(16)
         DllCall("ole32\CLSIDFromString", "str", "{77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F}", "ptr", managerIid)   ; IAudioSessionManager2
+        meterIid := Buffer(16)
+        DllCall("ole32\CLSIDFromString", "str", "{C02216F6-8C67-4B5B-9D00-D008E73E0064}", "ptr", meterIid)     ; IAudioMeterInformation
+        nameKey := Buffer(20)                                                                                   ; PKEY_Device_FriendlyName
+        DllCall("ole32\CLSIDFromString", "str", "{A45C254E-DF1C-4EFD-8020-67D146A850E0}", "ptr", nameKey)
+        NumPut("uint", 14, nameKey, 16)
         Loop deviceCount {
             deviceIndex := A_Index - 1
             try {
                 device := ComValue(13, 0)
                 ComCall(4, devices, "uint", deviceIndex, "ptr*", device)                     ; Item
+                peak := -1.0   ; stays -1 if the level cannot be measured
+                try {
+                    meter := ComValue(13, 0)
+                    ComCall(3, device, "ptr", meterIid, "uint", 23, "ptr", 0, "ptr*", meter)   ; Activate
+                    ComCall(3, meter, "float*", &level := 0.0)                              ; GetPeakValue
+                    peak := level
+                }
+                micName := "?"
+                try {
+                    store := ComValue(13, 0)
+                    ComCall(4, device, "uint", 0, "ptr*", store)                            ; OpenPropertyStore(STGM_READ)
+                    value := Buffer(24, 0)                                                  ; PROPVARIANT
+                    ComCall(5, store, "ptr", nameKey, "ptr", value)                         ; GetValue
+                    if (NumGet(value, 0, "ushort") = 31)                                    ; VT_LPWSTR
+                        micName := StrGet(NumGet(value, 8, "ptr"), "UTF-16")
+                    DllCall("ole32\PropVariantClear", "ptr", value)
+                }
                 manager := ComValue(13, 0)
                 ComCall(3, device, "ptr", managerIid, "uint", 23, "ptr", 0, "ptr*", manager)   ; Activate
                 sessions := ComValue(13, 0)
@@ -472,7 +599,7 @@ AudioCaptureSessions() {
                     ComCall(3, control, "int*", &state := 0)                                ; GetState
                     control2 := ComObjQuery(control, "{bfb7ff88-7239-4fc9-8fa2-07c950be9c6d}")   ; IAudioSessionControl2
                     ComCall(14, control2, "uint*", &sessionPid := 0)                        ; GetProcessId
-                    list.Push({pid: sessionPid, state: state})
+                    list.Push({pid: sessionPid, state: state, peak: peak, mic: micName})
                 }
             }
         }
@@ -531,7 +658,10 @@ RecTick() {
         return
     }
     elapsed := (A_TickCount - RecStartTick) // 1000
+    ; Both reads come before the check: a hotkey can end the recording while
+    ; either of them runs.
     micOn := MicInUse()
+    WatchLiveWords()
     if !Recording
         return
     if micOn {
@@ -592,7 +722,10 @@ StartClaudeWindow() {
     EnvSet "CLAUDE_CODE_USE_VERTEX"
     EnvSet "CLAUDE_CODE_USE_FOUNDRY"
 
-    Run 'conhost.exe "' ClaudeExe '" --settings "' Settings '"', A_ScriptDir, , &conhostPid
+    ; The debug log shows what happens inside Claude Code when a recording
+    ; brings no text; a relative path is next to this script.
+    debugArg := (ClaudeDebugFile != "") ? ' --debug-file "' ClaudeDebugFile '"' : ""
+    Run 'conhost.exe "' ClaudeExe '" --settings "' Settings '"' debugArg, A_ScriptDir, , &conhostPid
     if (inheritedConfigDir != "")
         EnvSet "CLAUDE_CONFIG_DIR", inheritedConfigDir
     else
@@ -777,14 +910,23 @@ FinishDictation() {
         SetIndicator("… process", "E0B050")
         if !ClaudeWindowAlive() {
             LogEvent("stop failed: Claude Code window is gone")
-            SetIndicator("No Claude", "E05050", 3000)
+            DeliverText("", "No Claude", 3000)
             return
         }
+        ; The words on screen right before the stop: the last ones said.
+        WatchLiveWords()
         ; Only stop the recording if it is still running. If Claude Code already
         ; stopped by itself, a Space on an empty prompt would start a new recording.
+        ; Stopped before the microphone came on: the start is still under way
+        ; and would record with nobody waiting for the text, so it is cancelled.
         if MicInUse()
             SendToClaude("{Space}")
-        else
+        else if !MicSeen {
+            SendToClaude("{Escape}")
+            LogEvent("stopped before the mic came on, Escape sent")
+            SetIndicator("✕ ESC", "E0A040", 1500)
+            return
+        } else
             LogEvent("mic already off, Space not sent")
         DeliverText(WaitForTextOrEnter(6000, 6000), "No text", 3000)
     } finally
@@ -832,9 +974,19 @@ WaitForTextOrEnter(firstMs, secondMs) {
 }
 
 ; Pastes the text if there is any, otherwise shows the given error state.
+; Every way a recording ends comes here, except a cancel. If the final
+; transcript never came, the words shown while recording are what recognition
+; heard; without them the speech is lost.
 DeliverText(text, errorLabel, errorMs) {
+    if (text = "" && LiveText != "") {
+        LogEvent("no final text, pasting the " StrLen(LiveText) " chars shown while recording")
+        text := LiveText
+    }
     if (text = "") {
         LogEvent("nothing to paste: " errorLabel)
+        ; What Claude Code shows now (its voice status or error) and who holds
+        ; the microphone: to tell silence from a recognition that did not answer.
+        LogMicDiagnostics()
         SetIndicator(errorLabel, "E05050", errorMs)
         return
     }
@@ -877,15 +1029,24 @@ WriteCtrlU(count := 1) {
     return ok && written = count * 2
 }
 
-; The last lineCount non-empty lines of the visible part of the Claude Code
-; console, attached the same way as WriteCtrlU. Empty if it cannot be read.
+; The last lineCount non-empty lines of the Claude Code console, from the
+; bottom of its visible window up into the lines scrolled above it, attached
+; the same way as WriteCtrlU. Empty if it cannot be read.
+; The window shows about 30 lines; a long dictation makes the input box taller
+; and the window scrolls, but the whole box stays in the console buffer.
 ReadClaudeConsole(lineCount) {
     ; A hotkey meanwhile would call WriteCtrlU, whose AttachConsole fails
-    ; while this script is still attached.
+    ; while this script is still attached. Critical only for the read itself:
+    ; left on, it holds back the Ctrl+Space presses made while the rest of the
+    ; thread waits for the text, and they all run at once after it, instead of
+    ; being ignored as presses during Busy are.
+    wasCritical := A_IsCritical
     Critical
     lines := []
-    if !ClaudePid || !DllCall("AttachConsole", "uint", ClaudePid)
+    if !ClaudePid || !DllCall("AttachConsole", "uint", ClaudePid) {
+        Critical wasCritical
         return lines
+    }
     output := DllCall("CreateFileW", "str", "CONOUT$", "uint", 0xC0000000, "uint", 3, "ptr", 0, "uint", 3, "uint", 0, "ptr", 0, "ptr")
     if (output != -1) {   ; INVALID_HANDLE_VALUE
         ; CONSOLE_SCREEN_BUFFER_INFO: buffer width at 0, visible window
@@ -893,11 +1054,10 @@ ReadClaudeConsole(lineCount) {
         info := Buffer(22, 0)
         if DllCall("GetConsoleScreenBufferInfo", "ptr", output, "ptr", info) {
             width := NumGet(info, 0, "short")
-            top := NumGet(info, 12, "short")
             bottom := NumGet(info, 16, "short")
             row := Buffer(width * 2)
             y := bottom
-            while (y >= top && lines.Length < lineCount) {
+            while (y >= 0 && lines.Length < lineCount) {
                 read := 0
                 ; The COORD {X 0, Y y} goes by value as one 32-bit number.
                 DllCall("ReadConsoleOutputCharacterW", "ptr", output, "ptr", row, "uint", width, "uint", y << 16, "uint*", &read)
@@ -910,6 +1070,7 @@ ReadClaudeConsole(lineCount) {
         DllCall("CloseHandle", "ptr", output)
     }
     DllCall("FreeConsole")
+    Critical wasCritical
     return lines
 }
 
@@ -919,9 +1080,12 @@ ReadClaudeConsole(lineCount) {
 ; which can be far above the bottom. The prompt is drawn as ">" or "❯".
 ; An empty input shows a grey hint like Try "how do I log an error?", which
 ; counts as empty. "" if the input is empty or the window cannot be read.
-; lineCount gets the number of screen lines the text takes.
-ClaudeInputText(&lineCount := 0) {
-    lines := ReadClaudeConsole(40)
+; lineCount gets the number of screen lines the text takes; boxFound whether
+; the input box was found at all, which tells an empty input from an unread one.
+ClaudeInputText(&lineCount := 0, &boxFound := false) {
+    ; In a test 600 words took 48 lines of the console's 120 columns, so 300
+    ; lines hold a 10-minute dictation with room to spare.
+    lines := ReadClaudeConsole(300)
     text := ""
     lineCount := 0
     insideBox := false
@@ -943,6 +1107,7 @@ ClaudeInputText(&lineCount := 0) {
         if isPromptLine
             break
     }
+    boxFound := insideBox
     text := Trim(text)
     if (text = "" || RegExMatch(text, '^Try "[^"]*"$')) {
         lineCount := 0
@@ -951,7 +1116,7 @@ ClaudeInputText(&lineCount := 0) {
     return text
 }
 
-; The microphone did not come on: log every audio session on the microphones
+; The microphone did not come on, or a recording gave no text: log every audio session on the microphones
 ; (whose it is and its state, 1 = recording) and the bottom of the Claude Code
 ; window, where its input line and voice status are.
 LogMicDiagnostics() {
@@ -959,7 +1124,7 @@ LogMicDiagnostics() {
     for session in AudioCaptureSessions() {
         name := "?"
         try name := ProcessGetName(session.pid)
-        sessions .= ", " name " pid " session.pid " state " session.state
+        sessions .= ", " name " pid " session.pid " state " session.state " peak " Round(session.peak, 3) " on " session.mic
     }
     LogEvent("microphone sessions (Claude Code pid " ClaudePid "): " (sessions != "" ? SubStr(sessions, 3) : "none"))
     lines := ReadClaudeConsole(10)
