@@ -1,89 +1,89 @@
-# How it works
+# Как устроено
 
-Files, profiles and the inside of claude-dictate. For those who read or change the code; users need
-only [README.md](../README.md).
+Файлы, профили и внутреннее устройство claude-dictate. Для тех, кто читает или меняет код;
+пользователю хватает [README.ru.md](../README.ru.md).
 
-More: [live typing](live-typing.md), [recording failures](recording-failures.md).
+Подробнее: [живой ввод](live-typing.ru.md), [сбои записи](recording-failures.ru.md).
 
-## Files
+## Файлы
 
-| File | Role |
+| Файл | Роль |
 |---|---|
-| `dictate-start.ahk` | **run this one**: picks the profile and starts the core |
-| `dictate-core.ahk` | the core: hotkey, Claude Code window, indicator, putting the text in. Does not run on its own |
-| `dictate.ini` | settings; created from `dictate.example.ini`, not committed to git |
-| `dictate-settings.json` | Claude Code settings for the dictation instance: language, tap mode, model, hook |
-| `hook-grab.ps1` | the hook: intercepts the prompt, writes it to `dictate-out.txt`, stops Claude Code before the model |
-| `dictate.log` | log: hook lines with the recognized text and `[ahk]` lines from the script; at the start the last megabyte is kept |
+| `dictate-start.ahk` | **запускать этот**: выбирает профиль и стартует ядро |
+| `dictate-core.ahk` | ядро: хоткей, окно Claude Code, индикатор, вставка. Само не запускается |
+| `dictate.ini` | настройки; создаётся из `dictate.example.ini`, в git не попадает |
+| `dictate-settings.json` | настройки Claude Code для экземпляра диктовки: язык, tap-режим, модель, хук |
+| `hook-grab.ps1` | хук: перехватывает промпт, пишет в `dictate-out.txt`, останавливает Claude Code до модели |
+| `dictate.log` | лог: строки хука с распознанным текстом и строки скрипта `[ahk]`; при запуске остаётся последний мегабайт |
 
-## How the profile is chosen
+## Как выбирается профиль
 
-A profile is a Claude Code config directory (`CLAUDE_CONFIG_DIR`) with its own login,
-recognizable by a `.credentials.json` inside. `default` is Claude Code's own `~\.claude`.
+Профиль это папка конфига Claude Code (`CLAUDE_CONFIG_DIR`) со своим логином, её
+признак файл `.credentials.json` внутри. `default` это собственная папка Claude Code `~\.claude`.
 
-**One account, the usual case.** Press OK on the preselected `~\.claude` in the first-run
-dialog. The launcher starts the core with `default`, the core starts Claude Code without
-`CLAUDE_CONFIG_DIR`, Claude Code uses `~\.claude`. The menu shows `Profile: default`. Cancel in that
-dialog means "do not start"; the question comes back next time.
+**Один аккаунт, обычный случай.** В диалоге первого запуска нажми OK на выделенной
+`~\.claude`. Запускатор стартует ядро с `default`, ядро запускает Claude Code без `CLAUDE_CONFIG_DIR`,
+Claude Code берёт `~\.claude`. В меню пункт `Profile: default`. Cancel в этом диалоге
+означает «не запускать», вопрос повторится в следующий раз.
 
-**Several accounts.** Pick the profile folder in the first-run dialog. It becomes `last`
-in `dictate.ini`, its parent folder becomes `dir`, and every sibling folder with a
-`.credentials.json` shows up in the tray menu. With `dir` empty the parent is your user
-folder, which covers the usual `~\.claude-work`, `~\.claude-personal` layout.
+**Несколько аккаунтов.** В диалоге первого запуска выбери папку профиля. Она становится
+`last` в `dictate.ini`, её родитель становится `dir`, и все соседние папки с
+`.credentials.json` появляются в меню. При пустом `dir` родителем считается папка
+пользователя, это покрывает обычную раскладку `~\.claude-work`, `~\.claude-personal`.
 
-On every later start the launcher takes the first that applies:
+При каждом следующем запуске запускатор берёт первое, что подошло:
 
-1. Command-line argument: a config directory or `default`. This is how the core restarts
-   itself when you switch profiles from the menu or press `Reload`.
-2. The `last` key: the profile used last time. Written automatically.
+1. Аргумент командной строки: папка конфига или `default`. Так ядро перезапускает
+   себя при смене профиля из меню и при `Reload`.
+2. Ключ `last`: профиль, использованный в прошлый раз. Пишется автоматически.
 3. `default`.
 
-## How it works
+## Как устроено
 
-1. `dictate-core.ahk` runs `claude --settings dictate-settings.json` in a classic console
-   and writes Space, Enter and Escape straight into its input buffer (`WriteConsoleInput`), without
-   taking the focus. Not with `ControlSend`: it lets go of the Ctrl you are holding and presses it
-   again, a double Ctrl for a translator.
-2. `dictate-settings.json` enables tap-mode dictation and installs a `UserPromptSubmit` hook.
-   The file is passed only to this instance; global Claude Code settings are untouched.
-   If the hook fails to run, the prompt is blocked anyway (`"onFailure": "block"`), and
-   `"disableAllHooks": false` keeps a profile from switching the hook off. `UserPromptSubmit` hooks of the
-   profile itself get the dictated text, too. Where an administrator allows only managed hooks, do not
-   dictate: the text would go to the model.
-3. `hook-grab.ps1` receives the submitted prompt, writes it to `dictate-out.txt` and answers
-   `{"continue": false}`: Claude Code stops right there, the model never sees the prompt.
-   Not exit code 2 (a blocked prompt): Claude Code puts a blocked prompt back into its input,
-   where it would turn the next Space into a typed space. The prompt stays in that
-   instance's conversation instead, and after the first one Claude Code asks the model
-   (Haiku, see point 8) for a session title once per start.
-   Slash commands are captured too, so a skill typed into that console does not run; run
-   `/login` and other commands in an ordinary Claude Code window with the same profile.
-4. The script waits for the file and puts the final text into the field; in a program without a readable
-   field the letters go to the window with the cursor.
-   A Space on a non-empty input types a space instead of starting a recording, so before
-   every start the script reads Claude Code's input box from the console screen
-   (`ReadConsoleOutputCharacter`). Normally it is empty. Text is left there only when the
-   hook failed (the prompt is then blocked and put back) or keys were typed into the visible
-   console; then the script erases it with Ctrl+U, one per screen line, logs it, and waits until
-   the screen shows the input empty.
-5. The real microphone state is asked from the Windows audio system (Core Audio): while
-   Claude Code records, its process has an active audio session on the microphone.
-   Otherwise an empty recording cannot be told apart from a running one.
-6. Claude Code's auto-update renames the running binary to `claude.exe.old.<n>` without
-   a word. The script asks the running process for its path once a minute
-   (`QueryFullProcessImageName`); when it stops matching the one seen at start, the
-   indicator turns yellow.
-7. `dictate-settings.json` pins the display mode (`"tui": "default"`), so the dictation
-   instance looks the same in every profile and no startup offer to switch modes catches
-   the keys.
-8. It also sets the model to Haiku (`"model": "haiku"`): the dictation instance sends
-   nothing to the model except the request for a session title, so the cheapest model
-   is enough. Your other Claude Code windows keep their own model.
-9. Windows slows down background processes to save power, and the dictation console is
-   always in the background. The script turns this throttling off for Claude Code and its
-   console (`SetProcessInformation`, `ProcessPowerThrottling`), so that a long pause does
-   not slow down the start of a recording.
-10. Windows sometimes drops the indicator below other windows (a window going full screen,
-    Explorer restarting, a monitor going away) while its "always on top" flag stays set.
-    So every time any window comes to the foreground, the script puts the indicator back
-    on top (`SetWinEventHook`, `EVENT_SYSTEM_FOREGROUND`); the focus is not touched.
+1. `dictate-core.ahk` запускает `claude --settings dictate-settings.json` в классической
+   консоли и пишет Space, Enter и Escape прямо в её буфер ввода (`WriteConsoleInput`), не
+   забирая фокус. Не через `ControlSend`: он на миг отпускает зажатый Ctrl и нажимает снова, а
+   для переводчика это двойной Ctrl.
+2. `dictate-settings.json` включает диктовку в tap-режиме и вешает хук `UserPromptSubmit`.
+   Файл передаётся только этому экземпляру, глобальные настройки Claude Code не трогаются.
+   Если хук не смог отработать, промпт всё равно блокируется (`"onFailure": "block"`),
+   а `"disableAllHooks": false` не даёт профилю выключить хук. Если в профиле есть свои хуки
+   `UserPromptSubmit`, они тоже получают надиктованное. Где администратор запретил свои хуки,
+   диктовать нельзя: текст ушёл бы модели.
+3. `hook-grab.ps1` получает отправленный промпт, пишет его в `dictate-out.txt` и
+   отвечает `{"continue": false}`: Claude Code на этом останавливается, модель промпт не
+   видит. Не код выхода 2 (заблокированный промпт): заблокированный промпт Claude Code
+   возвращает в поле ввода, и следующий Space напечатал бы там пробел. Вместо этого промпт
+   остаётся в разговоре этого экземпляра, а после первого Claude Code раз за запуск
+   просит у модели (Haiku, см. пункт 8) заголовок сессии.
+   Команды со слэшем перехватываются тоже, так что skill, набранный в этой консоли, не
+   запустится; `/login` и другие команды выполняй в обычном окне Claude Code с тем же
+   профилем.
+4. Скрипт ждёт файл и вносит окончательный текст в поле; в программе без читаемого поля
+   буквы идут окну с курсором.
+   Space в непустом поле печатает пробел вместо начала записи, поэтому перед каждым
+   стартом скрипт читает поле ввода Claude Code с экрана консоли
+   (`ReadConsoleOutputCharacter`). Обычно оно пустое. Текст там остаётся, только если хук
+   не отработал (тогда промпт блокируется и возвращается в поле) или в видимую консоль
+   что-то напечатали; тогда скрипт стирает его через Ctrl+U, по одному на экранную
+   строку, пишет это в журнал и ждёт, пока поле на экране станет пустым.
+5. Реальное состояние микрофона скрипт спрашивает у звуковой системы Windows (Core Audio):
+   пока Claude Code пишет, у его процесса есть активная звуковая сессия на микрофоне.
+   Иначе пустую запись не отличить от идущей.
+6. Автообновление Claude Code молча переименовывает работающий бинарник в
+   `claude.exe.old.<n>`. Скрипт раз в минуту спрашивает путь у самого процесса
+   (`QueryFullProcessImageName`); когда путь перестаёт совпадать с тем, что был при старте,
+   индикатор желтеет.
+7. `dictate-settings.json` закрепляет вид (`"tui": "default"`): экземпляр для диктовки выглядит одинаково в любом
+   профиле, и предложение сменить вид при старте не перехватывает клавиши.
+8. Там же модель — Haiku (`"model": "haiku"`): экземпляр для диктовки ничего не отправляет
+   модели, кроме запроса заголовка сессии, так что хватает самой дешёвой. Остальные окна
+   Claude Code остаются со своей моделью.
+9. Windows ради экономии энергии притормаживает фоновые процессы, а консоль диктовки
+   всегда в фоне. Скрипт отключает это торможение для Claude Code и его консоли
+   (`SetProcessInformation`, `ProcessPowerThrottling`), чтобы долгая пауза не замедляла
+   старт записи.
+10. Windows иногда опускает индикатор под другие окна (окно на весь экран, перезапуск
+    Проводника, отключение монитора), хотя признак «поверх всех» у него остаётся. Поэтому
+    каждый раз, когда на передний план выходит любое окно, скрипт ставит индикатор обратно
+    наверх (`SetWinEventHook`, `EVENT_SYSTEM_FOREGROUND`); фокус при этом не трогается.

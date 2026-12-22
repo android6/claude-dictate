@@ -1,40 +1,40 @@
-# Recording failures
+# Сбои записи
 
-How `dictate-core.ahk` notices that a dictation is not going on, and what it does. For those who
-read or change the code; users need only [README.md](../README.md).
+Как `dictate-core.ahk` замечает, что диктовка не идёт, и что делает. Для тех, кто читает
+или меняет код; пользователю хватает [README.ru.md](../README.ru.md).
 
-## Three failures at the start of a recording
+## Три сбоя в начале записи
 
-| What broke | Microphone in Claude Code | What the script does |
+| Что сломалось | Микрофон у Claude Code | Что делает скрипт |
 |---|---|---|
-| The recording did not start: the key press got lost or Claude Code hangs | not open | sends Space again after 2 seconds; if that does not help, `No mic` |
-| It is recording, but there is no sound at all, not even the noise of a quiet room (the level stays below `deadLevel`) | open | cancels the recording after 5 seconds, `No sound` |
-| It is recording, but not one letter has appeared: recognition is not answering or you were silent | open | cancels the recording after 7 seconds, `No words` |
+| Запись не началась: нажатие потерялось или Claude Code завис | не открыт | через 2 секунды шлёт пробел ещё раз, не помогло — `No mic` |
+| Запись идёт, но звука совсем нет, даже шума тихой комнаты (уровень всё время ниже `deadLevel`) | открыт | через 5 секунд отменяет запись, `No sound` |
+| Запись идёт, но не появилось ни одной буквы: распознавание не отвечает или ты молчал | открыт | через 7 секунд отменяет запись, `No words` |
 
-With the first letter on screen these checks are over.
+С первой буквой на экране эти проверки заканчиваются.
 
-## The repeated Space
+## Повторный пробел
 
-Claude Code does not see Ctrl+Space: the script catches it and sends a Space to the Claude Code
-window. There a Space both starts and ends a recording, so the script sends it a second time only
-when all of this is true:
+Claude Code не видит Ctrl+Space: его ловит скрипт и посылает в окно Claude Code пробел.
+Пробел там и начинает, и заканчивает запись, поэтому второй раз скрипт шлёт его, только
+когда совпало всё:
 
-- 2 seconds have passed since the first Space;
-- Claude Code has not opened the microphone;
-- its window does not show `REC`;
-- it has no unread key presses: otherwise the first Space is not lost, only waiting.
+- прошло 2 секунды после первого пробела;
+- микрофон у Claude Code не открыт;
+- надписи `REC` в его окне нет;
+- непрочитанных нажатий у него нет: иначе первый пробел не потерялся, а ждёт очереди.
 
-It is repeated once per recording. The clock and the wait for the first words then start over.
-If the script cannot read the Claude Code window, it does not repeat the Space.
+Повтор один за запись. Отсчёт времени и ожидание первых слов после него начинаются заново.
+Если скрипт не смог прочитать окно Claude Code, пробел он не повторяет.
 
-## Where it is in the code
+## Где это в коде
 
-| What | Function | Setting in `dictate.ini` |
+| Что | Функция | Настройка в `dictate.ini` |
 |---|---|---|
-| Microphone open | `MicInUse` | |
-| Repeated Space | `WatchMicStart`, `ClaudeMissedSpace`, `RepeatSpace` | |
+| Микрофон открыт | `MicInUse` | |
+| Повторный пробел | `WatchMicStart`, `ClaudeMissedSpace`, `RepeatSpace` | |
 | `No mic` | `RecTick` | |
 | `No sound` | `WatchSpeech` | `noSoundErrorSec`, `deadLevel` |
 | `No words` | `WatchSpeech` | `noWordsErrorSec` |
 
-Every failure and every repeated Space is written to `dictate.log`.
+Каждый сбой и каждый повтор пробела пишется в `dictate.log`.

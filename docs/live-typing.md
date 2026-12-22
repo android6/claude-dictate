@@ -1,121 +1,119 @@
-# Live typing
+# Живой ввод
 
-How `dictate-core.ahk` puts words into the field of another program while recording. For those who
-read or change the code; users need only [README.md](../README.md).
+Как `dictate-core.ahk` вставляет слова в чужое поле ввода, пока идёт запись. Для тех, кто
+читает или меняет код; пользователю хватает [README.ru.md](../README.ru.md).
 
-## Why this way
+## Почему так
 
-| Way | Why or why not |
+| Способ | Почему нет или да |
 |---|---|
-| Erase back and type again | one comma near the beginning retypes the whole text, and you see it |
-| Only add words | recognition errors stay: the final text often changes words at the beginning |
-| A Windows input method (TSF) | the official way for speech, but a separate C++ module loaded into every program |
-| Type with keys (`SendInput`) | mixes with the keys of the user: Ctrl+Space at the end of a recording ate a space |
-| Select the whole text and paste the new one | a selection draws a dark background under all the text, it looks like a flash |
-| **Replace only the changed letters, without a selection** | chosen for plain fields: the rest is not touched, Ctrl+Z works |
-| **Write the whole text of the field in one command** | chosen for the editors of web pages: always one picture |
+| Стирать назад и печатать снова | из-за одной запятой в начале перепечатывается весь текст, это видно |
+| Только дописывать | ошибки распознавания остаются: окончательный текст часто меняет слова в начале |
+| Метод ввода Windows (TSF) | официальный способ для речи, но это отдельный модуль на C++, который загружается в каждую программу |
+| Печатать клавишами (`SendInput`) | смешивается с клавишами человека: Ctrl+Space в конце записи съедал пробел |
+| Выделить весь текст и вставить новый | выделение рисует тёмный фон под всем текстом, это выглядит как вспышка |
+| **Заменить только изменённые буквы, без выделения** | выбран для простых полей: остальное не трогается, Ctrl+Z работает |
+| **Записать весь текст поля одной командой** | выбран для редакторов веб-страниц: всегда один кадр |
 
-## The rule
+## Правило
 
-Our words are in the field with the cursor: it is our field, write. They are not: do not write, the
-words are collected. Before the first word the field with the cursor is ours. This is checked at
-every reading. The script does not move the focus between windows.
+Наши слова есть в поле с курсором — это наше поле, пишем. Нет — не пишем, слова копятся. До
+первого слова наше то поле, где стоит курсор. Проверка при каждом чтении. Фокус окон скрипт не
+переключает.
 
-## One way for all programs
+## Один ход для всех программ
 
-New words, corrections, the final text, Escape: all the same (`PutWords`).
+Новые слова, исправления, окончательный текст, Escape — всё одинаково (`PutWords`):
 
-1. Read the field (`ReadField`).
-2. Compare it with what was left there last. The difference is the user's own change; it stays where
-   it is (`TakeUserChange`).
-3. Put the new words into our part (`WithUserChange`).
-4. Write.
+1. Прочитать поле (`ReadField`).
+2. Сравнить с тем, что оставили там в прошлый раз. Разница — правка человека, она остаётся на
+   своём месте (`TakeUserChange`).
+3. Подставить новые слова в свою часть (`WithUserChange`).
+4. Записать.
 
-Only the writing differs. The keyboard is not used for either:
+Различается только запись. Клавиатура не участвует ни в одной:
 
-| Writing | When | What you see |
+| Запись | Когда | Как выглядит |
 |---|---|---|
-| the whole text in one command (`WriteWhole`) | the editor of a web page with nothing but plain text in it | one picture |
-| the changed words as the field's own input (`WriteTyped`) | all other fields | one picture up to 400 letters from the end, further away word by word |
+| весь текст одной командой (`WriteWhole`) | редактор веб-страницы, в котором только простой текст | один кадр |
+| изменённые слова как собственный ввод поля (`WriteTyped`) | все остальные поля | до 400 букв от конца один кадр, дальше по одному слову |
 
-There is no list of programs. Each way is used where Ctrl+Z works with it: the editor of a web page
-keeps its history itself and takes the new text as an edit, while a plain field loses its history when
-all its text is replaced, so it gets only the words.
+Списка программ нет. Обе записи выбраны так, чтобы Ctrl+Z работал: редактор веб-страницы сам
+ведёт историю и принимает новый текст как правку, а простое поле после замены всего текста
+историю теряет, поэтому получает только слова.
 
-The editor of a web page also gets only the words if something would be lost otherwise:
+В редакторе веб-страницы тоже пишутся только слова, если при записи целиком что-то пропало бы:
 
-- bold, a link, code, a list, a quotation or several paragraphs;
-- a picture, or an OpenChamber chip that does not tell the text behind it: a link to a chat or an issue,
-  an attached file (an attached picture does not stand in the way);
-- a very long text in OpenChamber: its editor tells only the visible part;
-- the editor did not take the text (Lexical). Checked once per recording, at the first words.
+- жирное, ссылка, код, список, цитата или несколько абзацев;
+- картинка или плашка OpenChamber, по которой не узнать текст под ней: ссылка на чат или задачу,
+  вложенный файл (вложенная картинка записи целиком не мешает);
+- очень длинный текст в OpenChamber: его редактор отдаёт только видимую часть;
+- редактор не принял текст (Lexical). Проверяется один раз за запись, на первых словах.
 
-The reason is in `dictate.log`: `words go in …`.
+Причина пишется в `dictate.log`: `words go in …`.
 
-| Field | Writing | Ctrl+Z brings back the text before |
+| Поле | Запись | Ctrl+Z возвращает прежний текст |
 |---|---|---|
-| OpenChamber (CodeMirror), ProseMirror, Quill | whole | yes |
-| plain field of a browser, Lexical | words | yes |
-| field of a Windows program (Edit) | words | only the last correction: the field remembers one step |
-| RichEdit, WPF, a bare `contenteditable` | words | yes, together with what was typed right before the dictation |
-| Telegram | words | yes, at the first press; after that come the words in between. Bold stays. After writing the whole text bold is gone and Ctrl+Z does nothing |
+| OpenChamber (CodeMirror), ProseMirror, Quill | целиком | да |
+| простое поле браузера, Lexical | по словам | да |
+| поле программы Windows (Edit) | по словам | только последнее исправление: поле помнит один шаг |
+| RichEdit, WPF, простой `contenteditable` | по словам | да, но вместе с набранным вплотную перед диктовкой |
+| Telegram | по словам | да, первым нажатием; дальше идут промежуточные слова. Жирный цел. После записи целиком жирный пропадает и Ctrl+Z не делает ничего |
 
-Checked on a bench on a hidden desktop, OpenChamber also by real dictation, Telegram in Saved Messages.
+Проверено на стенде на скрытом столе, OpenChamber и живой диктовкой, Telegram в «Избранном».
 
-## Writing the whole text
+## Подробности записи целиком
 
-| What matters | How it is done |
+| Что важно | Как сделано |
 |---|---|
-| Cursor and scrolling stay | for the command the focus goes from the field to the page and comes back at once, all within one picture: without the focus the editor does not ask where the cursor is and keeps it itself |
-| Empty lines | in CodeMirror the text is read line by line: the text of the field as a whole loses them |
-| Chips of files and commands | the full name comes from the tooltip: `@src/plan.md`, `$skill`, `#snippet`, `[name.md](C:/path/name.md)`; an attached picture is told by its file name: `[image-1.png]` |
-| The user is typing | the words wait for a pause of 0.4 s, else a letter not shown yet would be lost |
-| The browser told an old text | before writing, a harmless command makes it tell the present one (`IsPresent`) |
+| Курсор и прокрутка на месте | на время команды фокус уходит с поля на страницу и сразу возвращается, всё внутри одного кадра: без фокуса редактор не спрашивает, где курсор, и сохраняет его сам |
+| Пустые строки | в CodeMirror текст читается по строкам: общий текст поля их теряет |
+| Плашки файлов и команд | полное имя берётся из подсказки: `@src/plan.md`, `$skill`, `#snippet`, `[name.md](C:/path/name.md)`; вложенная картинка узнаётся по имени файла: `[image-1.png]` |
+| Человек печатает | слова ждут паузы в 0,4 секунды, иначе ещё не показанная буква пропала бы |
+| Браузер сообщил старый текст | перед записью безвредная команда заставляет его сообщить нынешний (`IsPresent`) |
 
-## Writing the words
+## Подробности записи по словам
 
-The window with the cursor gets Windows messages (`TellWindow`): a letter is `WM_CHAR`, erasing is a
-Backspace of three messages. Each waits for the answer: while Chromium erases a letter it takes the
-next ones from the queue and would put them in first. The key queue and the hooks of other programs
-see none of it.
+Окну с курсором идут сообщения Windows (`TellWindow`): буква — `WM_CHAR`, стирание — Backspace из
+трёх сообщений. Каждое ждёт ответа: Chromium, стирая букву, забирает из очереди следующие и ввёл бы
+их раньше. Очередь клавиш и чужие перехватчики этого не видят.
 
-If it is at most 400 letters to the end of our words, the tail is erased and typed anew in one go, and
-the cursor does not move. The number was measured in browser fields: 400 letters take 0.14 s and one
-picture, with 800 there are sometimes two. Further from the end the cursor is put after the wrong
-letters. The count of letters cannot be trusted: Chromium counts an empty line in one answer and not in
-another. So after every move `FitRange` reads the text before the place and in it, and corrects until
-the letters are the same.
+Если до конца наших слов не больше 400 букв, хвост стирается и вводится заново одной пачкой, курсор
+не двигается. Число измерено в полях браузера: 400 букв занимают 0,14 секунды и один кадр, при 800
+кадров бывает два. Дальше от конца курсор ставится за неверными буквами. Счёту букв верить нельзя:
+Chromium в одном ответе считает пустую строку, а в другом нет. Поэтому `FitRange` после каждого
+сдвига читает текст до места и в нём и поправляет, пока буквы не совпадут.
 
-While Ctrl, Shift, Alt or Win is held the next message waits: with Ctrl a browser drops spaces, digits
-and Latin letters, and Backspace erases a word. These keys themselves do not count as typing.
+Пока нажат Ctrl, Shift, Alt или Win, следующее сообщение ждёт: с Ctrl браузер выбрасывает пробелы,
+цифры и латиницу, а Backspace стирает слово. Сами эти клавиши набором текста не считаются.
 
-The small window with the live text comes up only if the reason to wait lasts: not while the user is
-typing, and not for a single reading.
+Окошко с живым текстом показывается, только если причина ждать держится: не пока человек печатает и
+не из-за одного чтения.
 
-A program without a readable field gets the whole text at the end (`PasteText`), as letters, too: a
-classic console, Windows Terminal (the open tab), mintty. A line break becomes a space, else a terminal
-would run the command. If the cursor is not in a text (a page, a button, a list of files) or the
-program runs as administrator, nothing is typed: the text is in the Claude Code window and the indicator says
-`in Claude`. The clipboard is never touched.
+Программа без поля, которое можно прочитать, получает текст целиком в конце (`PasteText`), тоже
+буквами: обычная консоль, Windows Terminal (открытая вкладка), mintty. Перевод строки становится
+пробелом, иначе терминал выполнил бы команду. Если курсор не в тексте (страница, кнопка, список
+файлов) или программа запущена от администратора, скрипт ничего не набирает: текст лежит в окне
+Claude Code, индикатор пишет `in Claude`. Буфер обмена скрипт не трогает никогда.
 
-## Special cases
+## Особые случаи
 
-| What happened | What the script does |
+| Что случилось | Что делает скрипт |
 |---|---|
-| The message was sent in the middle of a recording | our words are not in the field: waits, puts nothing in until the next recording |
-| Another chat is open | the same: waits, writes nothing there |
-| The recording was ended in another window or chat | adds the end when the cursor is back in the field with our words; a new recording cancels that. If no words were in a field yet, there is nowhere to put it: the text stays in the Claude Code window |
-| Text is selected in the field | waits until nothing is selected: a typed letter would replace all of it |
-| Text was selected at the start | the first word takes its place, Escape puts it back |
-| The user put a line break or an emoji between our words | it is never erased and typed again: a browser drops a typed line break, and one Backspace takes a whole flag |
-| Escape | the cursor goes one sign back and returns, then the dictated words are taken out: two steps for the editor, so one Ctrl+Z brings all back with the last words, the cursor at the end. Checked in CodeMirror and a plain browser field; ProseMirror and Quill still join the steps by time |
-| Two changes of the user in one phrase | all between them counts as theirs, too: it is not corrected, Escape leaves it |
-| A field that closes without the focus (renaming in place) | in a plain field the focus does not leave; a move of the cursor makes the Ctrl+Z step there |
-| The writing failed (another window, no answer from the field) | tries again at the next reading |
-| It was written, but the words are not seen in the field | waits for them; never puts them in a second time, the text is in the Claude Code window |
+| Сообщение отправили посреди записи | наших слов в поле нет: ждёт, до новой записи ничего не вставляет |
+| Открыт другой чат | то же: ждёт, туда ничего не пишет |
+| Запись закончили в другом окне или чате | дописывает конец, когда курсор снова в поле с нашими словами; новая запись это отменяет. Если слов в поле ещё не было, вставлять некуда: текст остаётся в окне Claude Code |
+| В поле выделен текст | ждёт, пока выделение не снято: набранная буква заменила бы его целиком |
+| Текст был выделен в начале | первое слово встаёт на его место, Escape возвращает его |
+| Человек поставил между нашими словами перевод строки или эмодзи | их скрипт не стирает и не набирает заново: набранный перевод строки браузер выбрасывает, а один Backspace стирает флаг целиком |
+| Escape | курсор отходит на один знак назад и возвращается, потом надиктованное удаляется: для редактора это два шага, и один Ctrl+Z возвращает всё вместе с последними словами, курсор стоит в конце. Проверено в CodeMirror и простом поле браузера; ProseMirror и Quill всё равно склеивают шаги по времени |
+| Две свои правки в одной фразе | всё между ними тоже считается вашим: не исправляется, Escape его не убирает |
+| Поле закрывается без фокуса (переименование на месте) | в простом поле фокус не уходит, там Ctrl+Z отделяется движением курсора |
+| Запись не удалась (сменилось окно, поле не ответило) | повторяет при следующем чтении |
+| Запись прошла, но слов в поле не видно | ждёт их; второй раз не вставляет никогда, текст есть в окне Claude Code |
 
-## Check
+## Проверка
 
-After the final text, `field check` in `dictate.log` tells whether the field holds the text that was
-put in; line breaks are not compared. The number is the length of the final text, the same as in the
-line of the hook `captured N chars`.
+После вставки в `dictate.log` пишется `field check`: тот ли текст в поле, который вставлен;
+переводы строк не сравниваются. Число там — длина окончательного текста, та же, что в строке
+хука `captured N chars`.
