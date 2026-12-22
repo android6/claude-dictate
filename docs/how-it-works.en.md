@@ -56,8 +56,8 @@ On every later start the launcher takes the first that applies:
    where it would turn the next Space into a typed space. The prompt stays in that
    instance's conversation instead, and after the first one Claude Code asks the model
    (Haiku, see point 8) for a session title once per start.
-   Slash commands are captured too, so a skill typed into that console does not run; run
-   `/login` and other commands in an ordinary Claude Code window with the same profile.
+   Slash commands are captured too, so a skill typed into that console does not run.
+   `/login` is not captured by the hook, you can log in right there.
 4. The script waits for the file and puts the final text into the field; in a program without a readable
    field the letters go to the window with the cursor.
    A Space on a non-empty input types a space instead of starting a recording, so before

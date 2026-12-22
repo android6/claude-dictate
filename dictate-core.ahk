@@ -80,7 +80,7 @@ global LiveInField := false    ; the words can go into the field right now (see 
 global Indicator   := 0        ; Gui of the status indicator
 global IndText     := 0        ; its text control
 global IndState    := {text: "○ ready", color: "A0A0A0"}   ; current state, survives rebuilds
-global FailureBanner := 0      ; Gui of the "NOT RECORDED" banner, 0 = not shown
+global FailureBanner := 0      ; Gui of the banner in the middle (NOT RECORDED, NO LOGIN), 0 = not shown
 global BannerTitle   := 0      ; its red title, the part that blinks
 global BannerBlinks  := 0      ; colour changes left until it stops blinking
 global LiveCaption   := 0      ; Gui of the live text window next to the indicator, 0 = not recording
@@ -153,6 +153,9 @@ try {
     MsgBox "Bad hotkey in dictate.ini: " e.Message, "claude-dictate", "Iconx"
     ExitApp
 }
+
+if (missing := WhatIsMissing())
+    ShowMissing(missing)
 
 ; ---- tray menu ----------------------------------------------------
 
@@ -475,8 +478,11 @@ SetIndicator(text, color, resetMs := 0) {
 
 ; Idle. Yellow "↻ updated" after Claude Code updated itself: purely a hint,
 ; dictation keeps working, but the old version runs until a Reload (tray / indicator menu).
+; Without a login or trust in the folder Claude Code cannot record: then it is never "ready".
 IndicatorIdle() {
-    if ClaudeUpdated
+    if (missing := WhatIsMissing())
+        SetIndicator(missing, "E05050")
+    else if ClaudeUpdated
         SetIndicator("↻ updated", "E0B050")
     else
         SetIndicator("○ ready", "A0A0A0")
@@ -488,21 +494,36 @@ IndicatorIdle() {
 ; look of the live text window. Its red title blinks for 3 seconds, then the
 ; banner stays, and the indicator stays red with it, until the next Ctrl+Space
 ; or a click on the banner.
-; It never takes the focus (WS_EX_NOACTIVATE), not even when clicked.
 ShowFailure(label) {
+    SetIndicator(label, "E05050")
+    ShowBanner("NOT RECORDED", label, "Dictate again, or click to close.")
+}
+
+; Claude Code cannot record yet: shown at the start and at every Ctrl+Space until it can.
+; The login and the trust themselves are left to you and Claude Code.
+ShowMissing(missing) {
+    static whatToDo := Map(
+        "No login", "Type /login in the Claude Code window.",
+        "No trust", 'Choose "Yes" in the Claude Code window.')
+    IndicatorIdle()
+    ShowBanner(StrUpper(missing), whatToDo[missing], "Then press Ctrl+Space in any text field to dictate.")
+}
+
+; The banner itself: a red title, a text and a line in small letters: what to do next.
+; It never takes the focus (WS_EX_NOACTIVATE), not even when clicked.
+ShowBanner(title, text, next) {
     global FailureBanner, BannerTitle, BannerBlinks
     HideFailure()
-    SetIndicator(label, "E05050")
     banner := Gui("+AlwaysOnTop -Caption +ToolWindow +E0x08000000", "claude-dictate failure")
     banner.BackColor := "1E1E1E"
     banner.MarginX := 20
     banner.MarginY := 12
     banner.SetFont("s20 bold", "Segoe UI")
-    BannerTitle := banner.AddText("w300 Center cFF4040", "NOT RECORDED")
+    BannerTitle := banner.AddText("w300 Center cFF4040", title)
     banner.SetFont("s12 norm")
-    banner.AddText("w300 y+2 Center cE0E0E0", label)
+    banner.AddText("w300 y+2 Center cE0E0E0", text)
     banner.SetFont("s9")
-    banner.AddText("w300 y+8 Center cA0A0A0", "Dictate again, or click to close.")
+    banner.AddText("w300 y+8 Center cA0A0A0", next)
     banner.Show("Hide")
     ; Denser than the indicator: the banner lies over the text you work with, and
     ; on a white page the usual opacity turns black into grey and red into pink.
@@ -1108,12 +1129,22 @@ StartClaudeWindow() {
 ; between two lines of "─". The window is shown then, also if it is to be hidden.
 ClaudeNeedsYou() {
     borders := 0
+    for line in ReadClaudeConsole(300, true)
+        borders += SubStr(line, 1, 1) = "─"
+    return borders < 2 || WhatIsMissing() != ""
+}
+
+; What Claude Code still needs from you before it can record, in its own words on the screen:
+; "Not logged in · run /login" under its input box, or the answer "Yes, I trust this folder"
+; (or "repository") of its question. "" if nothing.
+WhatIsMissing() {
     for line in ReadClaudeConsole(300, true) {
         if InStr(line, "Not logged in")
-            return true
-        borders += SubStr(line, 1, 1) = "─"
+            return "No login"
+        if InStr(line, "Yes, I trust")
+            return "No trust"
     }
-    return borders < 2
+    return ""
 }
 
 ; Windows slows down background processes to save power (power throttling,
@@ -1225,6 +1256,12 @@ ToggleDictation() {
         if !ClaudeWindowAlive() && !StartClaudeWindow() {
             LogEvent("start failed: no Claude Code window")
             ShowFailure("No Claude")
+            return
+        }
+        if (missing := WhatIsMissing()) {
+            LogEvent("not started: " missing " in Claude Code")
+            ApplyWindowMode("visible")
+            ShowMissing(missing)
             return
         }
         EmptyClaudeInput()

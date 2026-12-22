@@ -24,8 +24,8 @@ corrections are made in place. Press Ctrl+Space again and the final text is ther
    `"language": "ru"` to `"en"` in `dictate-settings.json`.
 2. Double-click `dictate-start.ahk`. The first time it asks for the Claude profile. With one account just press OK.
 3. A console with Claude Code opens and minimizes itself after a few seconds. If Claude Code asks about
-   the login or trust in the folder, it stays open: log in, answer Yes about the folder, then press
-   `Reload` in the menu.
+   the login or trust in the folder, it stays open: choose Yes about the folder, and if you are
+   not logged in, type `/login` and log in. After that you can dictate.
 4. `○ ready` appears in a corner of the screen: you can dictate.
 
 The menu: right-click `○ ready` or the green "H" in the tray. `Claude window: hidden` takes the console
@@ -70,13 +70,15 @@ indicator.
 | `✓ pasted` | done |
 | `✕ ESC` | cancelled |
 | `in Claude` | the text did not go in. Put the cursor back into the field with the dictated words and it goes in by itself. If there were no words yet, copy it from the Claude Code window |
+| `No login` | not logged in to Claude, dictation is off: type `/login` in the Claude Code window |
+| `No trust` | Claude Code asks about trust in the folder: choose Yes in its window |
 | `No mic` | the recording did not start, try again |
 | `No sound` | no sound from the microphone, check it |
 | `No words` | not a word in 7 seconds: you were silent or recognition does not answer |
 | `No speech`, `No text`, `No Claude` | an error, see `dictate.log` |
 
 On an error a `NOT RECORDED` banner also comes up in the middle of the screen, so you do not go on
-speaking for nothing. A click closes it.
+speaking for nothing; if Claude Code is not ready yet, it is `NO LOGIN` or `NO TRUST`. A click closes it.
 
 ## Settings
 
