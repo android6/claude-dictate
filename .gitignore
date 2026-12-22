@@ -1,7 +1,7 @@
 # local settings and state (copy dictate.example.ini to dictate.ini)
 dictate.ini
 dictate.log
-claude-debug.log
+claude-debug.log*
 dictate-out.txt
 dictate-out.tmp
 # working draft, not part of the project

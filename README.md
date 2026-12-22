@@ -43,10 +43,19 @@ closes together with the script.
 | Key | Action |
 |---|---|
 | Ctrl+Space | start recording |
-| Ctrl+Space again | stop and paste the text into the window you started in |
-| Escape while recording | cancel, paste nothing |
+| Ctrl+Space again | stop, the final text stays in the field |
+| Escape while recording | cancel and erase what was typed |
 
 Outside of a recording the script does not touch Escape. The clipboard is restored after pasting.
+
+The words appear right in the field while you speak. When recognition corrects something, only
+those letters change. If you go to another window or chat, the words are collected and added as
+soon as you are back in the field. Sending the message ends the recording. The script never moves the focus: Ctrl+Space pressed in another window
+inserts nothing there, and the text you began is completed when you are back in the field. To turn it off, use `Live typing`
+in the menu: the text is then pasted as a whole at the end.
+
+Live typing works where the program shows its field to Windows (browsers, OpenChamber and other
+Electron programs). Elsewhere the text is pasted at the end.
 
 Claude Code stops a recording by itself after 60 seconds without new words and after
 10 minutes (before version 2.1.332: 15 seconds and two minutes); in both cases the text is
@@ -54,10 +63,16 @@ pasted automatically. A completely silent recording gives `No speech`.
 
 Claude Code's recognition runs on Anthropic's servers and sometimes never returns the final
 text; such failures come in runs. So while recording the script reads the words Claude Code
-shows in its input as you speak, and the loudness on the microphone. Sound with no words for a
-few seconds cancels the recording at once with the error `No words`; no signal at all from the
-microphone, with `No sound`. Silence with ordinary noise is not an error.
+shows in its input as you speak, and the loudness on the microphone.
 If the final text does not come, the words shown while recording are pasted.
+
+When the words cannot go into the field, a small three-line window next to the indicator shows
+the text Claude Code is recognizing. Before the first words it shows the sound level (`▁` to
+`█`), which jumps when the microphone hears you. `Input console` in the menu shows it always.
+
+Any error also brings up a `NOT RECORDED` banner in the middle of the screen you are
+working on. Its red title blinks, then the banner stays until the next Ctrl+Space or a click
+on it.
 
 The indicator can be dragged with the mouse; the position is remembered. Right-click on it
 or on the tray icon opens the menu: profiles (check mark on the current one, click to switch),
@@ -72,9 +87,10 @@ console window mode (hidden, minimized, visible), `Autostart` (check mark = shor
 | `… process` | recording stopped, waiting for the text |
 | `✓ pasted` | pasted |
 | `✕ ESC` | cancelled |
-| `No words` | the microphone hears sound but no words for 3 seconds: recognition is not answering, the recording is cancelled |
-| `No sound` | the microphone is on but gives no signal at all, not even noise: the audio does not reach Claude Code, the recording is cancelled |
-| `No speech` / `No text` / `No mic` / `No Claude` | error, see `dictate.log` |
+| `No mic` | the recording did not start, try again |
+| `No sound` | no sound at all from the microphone for 5 seconds, the recording is cancelled: check the microphone |
+| `No words` | not a word recognized in 7 seconds, the recording is cancelled: you were silent or recognition is not answering |
+| `No speech` / `No text` / `No Claude` | error, see `dictate.log` |
 
 ## Settings
 
@@ -120,6 +136,9 @@ On every start the launcher takes the first that applies:
 3. `default`.
 
 ## How it works
+
+How the script notices recording failures: [docs/recording-failures.md](docs/recording-failures.md).
+How the words get into the field of another program: [docs/live-typing.md](docs/live-typing.md).
 
 1. `dictate-core.ahk` runs `claude --settings dictate-settings.json` in a classic console
    (not Windows Terminal, which ignores keys posted to its window) and posts Space, Enter
