@@ -10,48 +10,97 @@ read or change the code; users need only [README.md](../README.md).
 | Erase back and type again | one comma near the beginning retypes the whole text, and you see it |
 | Only add words | recognition errors stay: the final text often changes words at the beginning |
 | A Windows input method (TSF) | the official way for speech, but a separate C++ module loaded into every program |
-| Type into a window without the focus | Chromium drops such keys |
+| Type with keys (`SendInput`) | mixes with the keys of the user: Ctrl+Space at the end of a recording ate a space |
 | Select the whole text and paste the new one | a selection draws a dark background under all the text, it looks like a flash |
-| **Replace only the changed letters, without a selection** | chosen: the rest of the text does not move |
+| **Replace only the changed letters, without a selection** | chosen for plain fields: the rest is not touched, Ctrl+Z works |
+| **Write the whole text of the field in one command** | chosen for the editors of web pages: always one picture |
 
 ## The rule
 
-The script remembers the field: the window at the start of the recording, the number of the field in
-its program and the address of the page after the first words in it (a browser tells a new address
-only after something on the page has changed). The address is needed because OpenChamber has one field
-for all chats and only changes the text in it, while the address names the chat
-(`?session=ses_…`).
+Our words are in the field with the cursor: it is our field, write. They are not: do not write, the
+words are collected. Before the first word the field with the cursor is ours. This is checked at
+every reading. The script does not move the focus between windows.
 
-The words go into the field when the cursor is in that same field on that same page, right after
-the words already there. Otherwise they are collected. This is checked at every reading; the script
-does not watch keys or the mouse, and never moves the focus.
+## One way for all programs
 
-## Replacing
+New words, corrections, the final text, Escape: all the same (`PutWords`).
 
-| What changed | What the script does |
+1. Read the field (`ReadField`).
+2. Compare it with what was left there last. The difference is the user's own change; it stays where
+   it is (`TakeUserChange`).
+3. Put the new words into our part (`WithUserChange`).
+4. Write.
+
+Only the writing differs. The keyboard is not used for either:
+
+| Writing | When | What you see |
+|---|---|---|
+| the whole text in one command (`WriteWhole`) | the editor of a web page with nothing but plain text in it | one picture |
+| the changed words as the field's own input (`WriteTyped`) | all other fields | one picture up to 400 letters from the end, further away word by word |
+
+There is no list of programs. Each way is used where Ctrl+Z works with it: the editor of a web page
+keeps its history itself and takes the new text as an edit, while a plain field loses its history when
+all its text is replaced, so it gets only the words.
+
+The editor of a web page also gets only the words if something would be lost otherwise:
+
+- bold, a link, code, a list, a quotation or several paragraphs;
+- a picture, or an OpenChamber chip that shows a title instead of an address;
+- a very long text in OpenChamber: its editor tells only the visible part;
+- the editor did not take the text (Lexical). Checked once per recording, at the first words.
+
+The reason is in `dictate.log`: `words go in …`.
+
+| Field | Writing | Ctrl+Z brings back the text before |
+|---|---|---|
+| OpenChamber (CodeMirror), ProseMirror, Quill | whole | yes |
+| plain field of a browser, Lexical | words | yes |
+| field of a Windows program (Edit) | words | only the last correction: the field remembers one step |
+| RichEdit, WPF, a bare `contenteditable` | words | yes, together with what was typed right before the dictation |
+| Telegram | words | not pressed; by the source it works |
+
+Checked on a bench on a hidden desktop, OpenChamber also by real dictation, Telegram in Saved Messages.
+
+## Writing the whole text
+
+| What matters | How it is done |
 |---|---|
-| Words were added at the end | types them |
-| Letters inside changed | puts the cursor after them, erases them and types the new ones; word by word, from the end to the beginning |
+| Cursor and scrolling stay | for the command the focus goes from the field to the page and comes back at once, all within one picture: without the focus the editor does not ask where the cursor is and keeps it itself |
+| Empty lines | in CodeMirror the text is read line by line: the text of the field as a whole loses them |
+| Chips of files and commands | the full name comes from the tooltip: `@src/plan.md`, `$skill`, `#snippet`, `[file.png]`, `[name](C:/path)` |
+| The user is typing | the words wait for a pause of 0.4 s, else a letter not shown yet would be lost |
+| The browser told an old text | before writing, a harmless command makes it tell the present one (`IsPresent`) |
 
-The cursor is put through UI Automation, the Windows interface of screen readers. Its count of letters
-cannot be trusted: Chromium counts an empty line in one answer and not in another. So after every
-move `FitRange` reads the text before the place and in it, and corrects until the letters are the
-same. If they are not, nothing is replaced.
+## Writing the words
 
-## Modifier keys
+The window with the cursor gets Windows messages (`TellWindow`): a letter is `WM_CHAR`, erasing is a
+Backspace of three messages. Each waits for the answer: while Chromium erases a letter it takes the
+next ones from the queue and would put them in first. The key queue and the hooks of other programs
+see none of it.
 
-While Ctrl, Shift, Alt or Win is held the script sends nothing, and it always sends with `{Blind}`.
-Otherwise AutoHotkey lets go of the Ctrl you are holding and presses it again for a moment. Other
-programs see a double Ctrl: a translator opens and takes the focus.
+If it is at most 400 letters to the end of our words, the tail is erased and typed anew in one go, and
+the cursor does not move. The number was measured in browser fields: 400 letters take 0.14 s and one
+picture, with 800 there are sometimes two. Further from the end the cursor is put after the wrong
+letters. The count of letters cannot be trusted: Chromium counts an empty line in one answer and not in
+another. So after every move `FitRange` reads the text before the place and in it, and corrects until
+the letters are the same.
+
+While Ctrl, Shift, Alt or Win is held the next message waits: with Ctrl a browser drops spaces, digits
+and Latin letters, and Backspace erases a word. These keys themselves do not count as typing.
+
+The small window with the live text comes up only if the reason to wait lasts: not while the user is
+typing, and not for a single reading.
+
+A program without a readable field gets the whole text at the end, pasted with Ctrl+V.
 
 ## Special cases
 
 | What happened | What the script does |
 |---|---|
-| The field became empty in the middle of a recording: the message was sent | ends the recording, puts nothing more in |
-| Another chat is open | waits; writes nothing there |
-| The recording was ended in another window or chat | adds the end when the cursor is back in its field; a new recording cancels that |
-| The program did not take a replacement | tries again; never inserts the whole text a second time |
+| The message was sent in the middle of a recording | our words are not in the field: waits, puts nothing in until the next recording |
+| Another chat is open | the same: waits, writes nothing there |
+| The recording was ended in another window or chat | adds the end when the cursor is back in the field with our words; a new recording cancels that |
+| The program did not take what was written | tries again at the next reading; never inserts the whole text a second time |
 
 ## Check
 

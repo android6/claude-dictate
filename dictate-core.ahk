@@ -17,9 +17,9 @@ DetectHiddenWindows true
 ;   dictate-core.ahk <configDir>    Claude Code with CLAUDE_CONFIG_DIR=<configDir>
 ;
 ;   Ctrl+Space   1st press: start recording
-;                2nd press: stop, paste the text into the window that
-;                was active on the 1st press
-;   Escape       only while recording: abort, paste nothing
+;                (the words go into the field while you speak)
+;                2nd press: stop, the final text stays in the field
+;   Escape       only while recording: abort, take the words out again
 ;
 ; Exiting the script (tray icon -> Exit) closes the Claude Code window.
 ; ------------------------------------------------------------------
@@ -44,6 +44,7 @@ global NoWordsErrorSec   := Cfg("noWordsErrorSec", 7)
 global NoSoundErrorSec   := Cfg("noSoundErrorSec", 5)
 global DeadLevel         := Cfg("deadLevel", 0.003)
 global LiveTyping        := Cfg("liveTyping", 1)            ; 1 = type the words into the field while recording
+global Corrections       := Cfg("corrections", "whole")     ; whole = all at once | words = word by word
 global InputConsole      := Cfg("inputConsole", 0)          ; 1 = always show the live text window while recording
 
 Cfg(key, default) {
@@ -73,9 +74,9 @@ global ClaudeStartPath := ""   ; path of that binary when the window was started
 global ClaudeUpdated := false  ; Claude Code replaced its binary while running; Reload pending
 global TargetHwnd  := 0
 global LiveTyped   := ""       ; what live typing has put into the field during this recording
-global LiveFieldId := ""       ; the field the words go into: its number in its program
-global LiveAddress := ""       ; and the address of the page it is on (in OpenChamber it names the chat)
-global LiveSent    := false    ; the field was emptied: the message was sent, the recording is over
+global OurField       := 0        ; the field of this recording: its text before, in and after our part (see PutWords)
+global UserKeyTick := 0        ; A_TickCount of the last key the user pressed
+global CorrectionWay := ""     ; how the words of this recording go in, for the log
 global PendingText := ""       ; the final text of a recording that ended in another window
 global LiveObstacle := ""      ; why the words cannot go into the field, for the log
 global LiveInField := false    ; the words can go into the field right now (see TypeLive)
@@ -111,6 +112,10 @@ if (ConfigDir != "" && !DirExist(ConfigDir)) {
     MsgBox "Config directory not found: " ConfigDir, "claude-dictate", "Iconx"
     ExitApp
 }
+if (Corrections != "whole" && Corrections != "words") {
+    MsgBox 'corrections must be "whole" or "words", got: ' Corrections, "claude-dictate", "Iconx"
+    ExitApp
+}
 if (WindowMode != "hidden" && WindowMode != "minimized" && WindowMode != "visible") {
     MsgBox 'WindowMode must be "hidden", "minimized" or "visible", got: ' WindowMode, "claude-dictate", "Iconx"
     ExitApp
@@ -127,6 +132,7 @@ IndState.color := "E0B050"
 CreateIndicator()
 WatchDisplayChanges()
 KeepIndicatorOnTop()
+WatchUserKeys()
 
 if !StartClaudeWindow() {
     MsgBox "Could not start the Claude Code window.", "claude-dictate", "Iconx"
@@ -166,6 +172,8 @@ CreateTrayMenu() {
     A_TrayMenu.Add("Claude window: hidden",    (*) => ChooseWindowMode("hidden"))
     A_TrayMenu.Add()
     A_TrayMenu.Add("Live typing", (*) => ToggleLiveTyping())   ; words go into the field while you speak
+    A_TrayMenu.Add("Corrections: all at once", (*) => ChooseCorrections("whole"))
+    A_TrayMenu.Add("Corrections: word by word", (*) => ChooseCorrections("words"))
     A_TrayMenu.Add("Input console", (*) => ToggleInputConsole())   ; the live text window, for debugging
     A_TrayMenu.Add("Autostart", (*) => ToggleAutostart())   ; shortcut in the Startup folder
     A_TrayMenu.Add()
@@ -174,6 +182,7 @@ CreateTrayMenu() {
     MarkWindowMode()
     MarkAutostart()
     MarkLiveTyping()
+    MarkCorrections()
     MarkInputConsole()
 }
 
@@ -256,6 +265,23 @@ ToggleLiveTyping() {
     IniWrite LiveTyping, StateIni, "settings", "liveTyping"
     LogEvent("live typing " (LiveTyping ? "on" : "off"))
     MarkLiveTyping()
+}
+
+MarkCorrections() {
+    for way, item in Map("whole", "Corrections: all at once", "words", "Corrections: word by word") {
+        if (way = Corrections)
+            A_TrayMenu.Check(item)
+        else
+            A_TrayMenu.Uncheck(item)
+    }
+}
+
+; Applies at once, also in the middle of a recording.
+ChooseCorrections(way) {
+    global Corrections := way
+    IniWrite way, StateIni, "settings", "corrections"
+    LogEvent("corrections set to " way)
+    MarkCorrections()
 }
 
 MarkInputConsole() {
@@ -666,8 +692,6 @@ WatchSpeech() {
     }
     if (LiveText != "") {
         WatchLiveWords()
-        if (LiveSent && Recording)
-            EndSentRecording()
         return
     }
     peak := ClaudeMicPeak()
@@ -684,16 +708,6 @@ WatchSpeech() {
         CancelFailedRecording("No sound", "no signal from the mic " NoSoundErrorSec " s after it came on, levels" SoundLevels)
     else if (now - RecStartTick >= NoWordsErrorSec * 1000)
         CancelFailedRecording("No words", "no words on screen " NoWordsErrorSec " s after the start, levels" SoundLevels)
-}
-
-; The message was sent in the middle of the recording: it is over, as after
-; Escape. What was said is in the message, nothing more goes into the field.
-EndSentRecording() {
-    global Recording := false
-    StopRecClock()
-    SendToClaude("{Escape}")
-    LogEvent("the field was emptied after " StrLen(LiveTyped) " chars (message sent), recording ended")
-    SetIndicator("✓ sent", "60C060", 1500)
 }
 
 ; The recording is lost anyway: it is cancelled at once (Escape in Claude Code
@@ -1162,7 +1176,7 @@ ToggleDictation() {
             return
         }
         EmptyClaudeInput()
-        global LiveTyped := "", LiveInField := false, LiveObstacle := "", LiveSent := false, PendingText := "", LiveFieldId := "", LiveAddress := ""
+        global LiveTyped := "", LiveInField := false, LiveObstacle := "", PendingText := "", CorrectionWay := "", OurField := 0
         SendToClaude("{Space}")
         spaceMs := A_TickCount - pressTick
         Recording := true
@@ -1216,88 +1230,428 @@ EmptyClaudeInput() {
 
 ; ---- live typing --------------------------------------------------
 
-; While recording, the words go into the field the recording was started in.
-; The field always shows what Claude Code shows; when recognition corrects
-; something, only the changed letters are replaced, the rest of the text does not
-; move. Nothing is selected for that: a selection has a dark background, and on
-; the whole text it looked like a flash of the screen. The cursor is put after the
-; wrong letters, and they are erased and typed anew in one go. The field is read
-; and the cursor is moved through UI Automation, the Windows interface of screen
-; readers.
-;
-; There is one rule, checked at every reading, with no watching of keys: the
-; words go in if the cursor is in the same field on the same page of the same
-; window, right after the words typed before. Otherwise they are only collected,
-; and go in as soon as that is true again. The focus is never moved: a program in
-; the background does not take typed text.
+; While recording, the words go into the field with the cursor, and the field always
+; shows what Claude Code shows. One way for every program, at every reading:
+;   1. read the field;
+;   2. what differs from the text left there last is the user's own change: it is
+;      taken over and stays where it is;
+;   3. put the new words into our part of the text;
+;   4. write it. The editor of a web page keeps its text itself, so it gets the whole text
+;      in one command, one picture (WriteWhole). Any other field, and an editor that
+;      does not take it or has more than plain text, gets the changed words as its own
+;      input (WriteTyped): so its Ctrl+Z goes on working, and the rest is not touched.
+;      The keyboard is not used for either.
+; If our words are in the field with the cursor, it is our field; if they are not
+; (another chat, a message sent), the words are only collected. Before the first
+; word any field with the cursor is ours. The focus of the windows is never moved.
+; All of it goes through UI Automation, the Windows interface of screen readers.
 TypeLive(text) {
-    global LiveInField, LiveObstacle, LiveSent
-    static wasEmpty := false
-    if ModifierHeld() || LiveSent
-        return      ; the next reading does it
-    ; A hotkey in the middle of a correction would leave it half done.
+    global LiveInField, LiveObstacle
+    ; A hotkey in the middle would leave a correction half done.
     wasCritical := A_IsCritical
     Critical
-    field := LiveTyping ? LiveField(&obstacle) : 0
+    obstacle := ""
     if !LiveTyping
         obstacle := "live typing is off"
-    ; Empty at two readings in a row: once could be a field that has not shown the
-    ; words yet.
-    isEmpty := field && LiveTyped != "" && FieldIsEmpty(field)
-    LiveSent := isEmpty && wasEmpty
-    wasEmpty := isEmpty
-    if (field && !CursorAfterTyped(field))
-        obstacle := isEmpty ? "the field is empty" : "the cursor is not after the words typed before"
-    LiveInField := obstacle = ""
-    isFirst := LiveTyped = ""
-    if (LiveInField && text != "" && SetTyped(field, text)) {
-        if isFirst
-            RememberField(field)
-    } else if (LiveInField && text != "") {
-        obstacle := "the field did not follow a correction"
-        CursorToEnd(field)      ; the next reading tries again
-    }
+    else if (text != "")
+        PutWords(text, &obstacle)
+    else
+        ReadField(&obstacle)
+    ; The live text window comes up only for a reason that lasts, not for the moment
+    ; while you type or hold Ctrl, or for a single reading.
+    isShort := obstacle = "you are typing" || obstacle = "a modifier key is held" || obstacle != LiveObstacle
+    LiveInField := obstacle = "" || isShort
     if (obstacle != LiveObstacle)
         LogEvent(obstacle != "" ? "words wait after " StrLen(LiveTyped) " chars: " obstacle : "words go into the field again")
     LiveObstacle := obstacle
     Critical wasCritical
 }
 
-; The field of this recording if the cursor is in it, else 0 and why not. It is
-; told by its number and the address of the page: OpenChamber has one field for
-; all chats and only changes the text in it, but each chat has its own address.
-; A page that builds its field anew gives it a new number; the words typed before
-; tell it then.
-LiveField(&obstacle) {
-    global LiveFieldId, LiveAddress
-    obstacle := ""
-    if (WinExist("A") != TargetHwnd)
-        obstacle := "another window is active"
-    else if !(field := FocusedField(&id, &address))
-        obstacle := "no field that can be read and written"
-    else if (LiveTyped = "")
-        LiveFieldId := id, LiveAddress := address       ; not final before the first words: see RememberField
-    else if (address != LiveAddress)
-        obstacle := "another page or chat is open"
-    else if (id != LiveFieldId && !(LiveTyped != "" && FindTyped(field, LiveTyped)))
-        obstacle := "another field"
-    return obstacle = "" ? field : 0
+; Makes our words in the field the given text. False and why not, if it cannot be
+; done now; the next reading tries again.
+PutWords(text, &obstacle) {
+    global OurField, LiveTyped, TargetHwnd
+    if !(now := ReadField(&obstacle))
+        return false
+    if !OurField {
+        ; What a browser tells can be a moment old; a command makes it tell the present
+        ; state, here "the focus to where it is".
+        ; Before that it goes to the page: so what you typed last stays a Ctrl+Z step of its own.
+        if (now.isBrowser && (page := PageOf(now.element)))
+            FocusInPage(page)
+        FocusInPage(now.element)
+        Sleep 30
+        if !(now := ReadField(&obstacle))
+            return false
+        CursorPlace(now, &from, &to)
+        ; part: our words with the user's changes in them; spoken: the same as it was
+        ; when the field had all of LiveTyped (a correction can stop halfway).
+        OurField := {before: SubStr(now.text, 1, from), part: "", after: SubStr(now.text, to + 1), spoken: "", old: now.text, written: now.text, odd: "", exact: now.exact, typed: Corrections = "words", retold: false}
+        TargetHwnd := WinExist("A")
+    } else if !TakeUserChange(now, &obstacle)
+        return false
+    part := WithUserChange(LiveTyped, OurField.spoken, text)
+    stopped := OurField.spoken !== OurField.part
+    if (part !== OurField.part || LiveTyped = "") {
+        if (A_TickCount - UserKeyTick < 400)
+            obstacle := "you are typing"
+        else if (now.exact && !OurField.typed && !IsPresent(now))
+            obstacle := "the field has just changed"
+        else {
+            TargetHwnd := WinExist("A")
+            try {
+                if (!OurField.typed && now.exact)
+                    WriteWhole(now, part)
+                if (OurField.typed || !now.exact)
+                    WriteTyped(now, part, &obstacle)
+            } catch as e
+                obstacle := "the field has changed while it was written: " e.Message
+        }
+        if (obstacle != "") {
+            if (OurField.part = "")
+                OurField := 0          ; nothing is in the field yet: it is chosen anew
+            return false
+        }
+        LogWay(OurField.typed ? "typed: chosen in the menu, or the field did not take the whole text" : now.exact ? "whole text at once" : "typed: " now.why)
+    }
+    if stopped          ; a correction had been stopped halfway
+        PutCursor(now, OurField.written, StrLen(OurField.before part))
+    OurField.spoken := OurField.part, LiveTyped := text
+    return true
 }
 
-; The field is remembered once the first words are in it. A browser tells the new
-; address of a page only after something on the page has changed: right after
-; another chat was opened it can still be the address of the one before.
-RememberField(field) {
-    global LiveFieldId, LiveAddress
-    WaitTyped(field)
-    if FocusedField(&id, &address)
-        LiveFieldId := id, LiveAddress := address
+; Compares the field with the text left there last. False if it is not the field of
+; our words, or if it does not show them yet.
+TakeUserChange(now, &obstacle) {
+    text := now.text
+    if (text == OurField.written)
+        return true
+    if (OurField.retold || now.exact != OurField.exact) {     ; the same text, told in another way
+        if (pos := PartPlace(text)) {
+            OurField.before := SubStr(text, 1, pos - 1), OurField.after := SubStr(text, pos + StrLen(OurField.part))
+            OurField.written := text, OurField.exact := now.exact, OurField.retold := false
+            return true
+        }
+    }
+    change := Difference(OurField.written, text)
+    start := StrLen(OurField.before), end := start + StrLen(OurField.part)        ; our part
+    lost := Max(0, Min(change.start + change.len, end) - Max(change.start, start))
+    ; " x" added before " y" can be told as "x " added after the space: then it is
+    ; taken as added right after our words.
+    while (!change.len && change.start > end && SubStr(change.text, -1) == SubStr(OurField.written, change.start, 1))
+        change.text := SubStr(change.text, -1) SubStr(change.text, 1, -1), change.start--
+    if (text == OurField.old || lost * 2 > end - start) {
+        if (text == OurField.old && now.isBrowser)      ; perhaps told late: a command makes the browser tell the present state
+            FocusInPage(now.element)
+        obstacle := "the words typed before are not in the field"
+        return false
+    }
+    if (change.len && text !== OurField.odd) {      ; something is gone: believed when it is read twice
+        OurField.odd := text, obstacle := "the field has changed"
+        return false
+    }
+    if (change.start + change.len <= start && start > 0)            ; before our part
+        OurField.before := SubStr(text, 1, StrLen(text) - StrLen(OurField.written) + start)
+    else if (change.start > end || change.start = end && change.len)     ; after it
+        OurField.after := SubStr(text, end + 1)
+    else {
+        OurField.before := SubStr(OurField.before, 1, Min(start, change.start))
+        OurField.after := SubStr(OurField.written, Max(end, change.start + change.len) + 1)
+        OurField.part := SubStr(text, StrLen(OurField.before) + 1, StrLen(text) - StrLen(OurField.before) - StrLen(OurField.after))
+        OurField.spoken := OurField.part
+    }
+    OurField.written := text, OurField.retold := false
+    return true
 }
 
-; A program sending keys while Ctrl is held lets go of it and presses it again, and
-; that is a double Ctrl for everyone else: it opens a translator, which takes the
-; focus. So nothing is sent while a modifier key is held (the user is just
-; pressing Ctrl+Space), and "{Blind}" keeps AutoHotkey from touching them at all.
+; Where our part is in a text that tells the line breaks in another way: between the
+; same letters as before. 0 if it is not there.
+PartPlace(text) {
+    pos := InStr(text, OurField.part, true, -1)
+    while (pos && Letters(SubStr(text, 1, pos - 1)) !== Letters(OurField.before))
+        pos := InStr(SubStr(text, 1, pos + StrLen(OurField.part) - 2), OurField.part, true, -1)
+    return pos && Letters(SubStr(text, pos + StrLen(OurField.part))) == Letters(OurField.after) ? pos : 0
+}
+
+Letters(text) {
+    return StrReplace(text, "`n")
+}
+; The new words with the user's own change in them: part is the old words as they
+; are in the field now. The change stays between the same words.
+WithUserChange(old, part, new) {
+    own := Difference(old, part)
+    if (!own.len && own.text = "")
+        return new
+    changes := TextChanges(old, new)
+    from := MovedPlace(changes, own.start), to := Max(from, MovedPlace(changes, own.start + own.len))
+    rest := SubStr(new, to + 1)
+    if (SubStr(rest, 1, 1) = " " && RegExMatch(SubStr(new, 1, from) own.text, "\s$"))
+        rest := SubStr(rest, 2)
+    return SubStr(new, 1, from) own.text rest
+}
+
+; Where the place after that many letters of the old text is in the new one. What
+; is added right at the place comes after it.
+MovedPlace(changes, place) {
+    moved := place
+    for change in changes {
+        start := change.pos - 1
+        if (start >= place)
+            break
+        moved += StrLen(change.text) - Min(change.len, place - start)
+    }
+    return moved
+}
+
+; What turns text a into b: after "start" letters, "len" letters are replaced with "text".
+Difference(a, b) {
+    start := SameLength(a, b, Min(StrLen(a), StrLen(b)), false)
+    end := SameLength(a, b, Min(StrLen(a), StrLen(b)) - start, true)
+    return {start: start, len: StrLen(a) - start - end, text: SubStr(b, start + 1, StrLen(b) - start - end)}
+}
+
+; How many letters, at most "most", are the same at the beginning (or at the end).
+SameLength(a, b, most, atEnd) {
+    low := 0
+    while (low < most) {
+        middle := (low + most + 1) // 2
+        same := atEnd ? SubStr(a, -middle) == SubStr(b, -middle) : SubStr(a, 1, middle) == SubStr(b, 1, middle)
+        if same
+            low := middle
+        else
+            most := middle - 1
+    }
+    return low
+}
+
+; ---- writing
+
+; The whole text in one command (ValuePattern.SetValue): one picture, nothing is
+; selected, no keys. The command alone puts the cursor of an editor at the
+; beginning, and it scrolls there. A browser editor asks where the cursor is only while
+; it has the focus, else it keeps cursor and scrolling by itself. So the focus goes to
+; the page and comes back at once: the three commands are done within one picture.
+; An editor that does not take the text puts its own back: then the words are typed.
+WriteWhole(now, part) {
+    text := OurField.before part OurField.after
+    cursor := now.isCodeMirror ? 0 : CursorAfterWriting(now, part)
+    page := now.lines.Length ? PageOf(now.element) : 0
+    value := ComValue(13, 0)
+    ComCall(16, now.element, "int", 10002, "ptr*", value)       ; GetCurrentPattern(ValuePattern)
+    ; CodeMirror takes the last line break of a text for the end of the line before it.
+    written := text (now.isCodeMirror && SubStr(text, -1) = "`n" ? "`n" : "")
+    bstr := DllCall("oleaut32\SysAllocString", "str", written, "ptr")
+    if page
+        FocusInPage(page)
+    try ComCall(3, value, "ptr", bstr)                          ; SetValue
+    catch
+        OurField.typed := true
+    finally {
+        if page
+            FocusInPage(now.element)
+        DllCall("oleaut32\SysFreeString", "ptr", bstr)
+    }
+    if (OurField.part = "" && !OurField.typed && !IsTaken(text))
+        OurField.typed := true
+    if OurField.typed
+        return
+    OurField.old := now.text, OurField.written := text, OurField.part := part
+    if !now.isCodeMirror
+        PutCursor(now, text, cursor)
+}
+
+; Whether the text read is the present one. What a browser tells can be a moment old,
+; and writing the whole text would take back what you pasted meanwhile; a command
+; makes it tell the present state, here "the focus to where it is".
+IsPresent(now) {
+    FocusInPage(now.element)
+    Sleep 30
+    again := ReadField(&obstacle)
+    return again && again.text == now.text
+}
+
+; Asked once, at the first words. Some editors show the text for a moment and then put
+; their own back, so not at once.
+IsTaken(text) {
+    Sleep 100
+    start := A_TickCount
+    while (A_TickCount - start < 400) {
+        if ((now := ReadField(&obstacle)) && now.text == text)
+            return true
+        Sleep 20
+    }
+    return false
+}
+
+; Only the changed words, as the field's own input, from the last to the first, so the
+; places of the others stay right. Nothing is selected: a selection has a dark background. The
+; cursor is put after the wrong letters, they are erased and typed anew.
+WriteTyped(now, part, &obstacle) {
+    ; So many letters at the end are typed anew in one go. Measured in browser fields:
+    ; 400 letters take 0.14 s and are one picture, with 800 there were sometimes two.
+    static TailLetters := 400
+    if ModifierHeld() {
+        obstacle := "a modifier key is held"
+        return
+    }
+    if !now.field {
+        obstacle := "the field does not let the cursor be moved"
+        return
+    }
+    CursorPlace(now, &from, &cursor)
+    stopped := OurField.spoken !== OurField.part        ; a correction stopped halfway and left the cursor there
+    after := stopped ? StrLen(OurField.before part) : CursorAfterWriting(now, part)
+    ; A change near the end: all from there on is erased and typed anew in one go. It is one
+    ; picture, and the cursor stays where it is. Not with a change of yours in the words.
+    same := SamePrefix(OurField.part, part), erased := SubStr(OurField.part, same + 1)
+    if (cursor = StrLen(OurField.before OurField.part) && OurField.part == LiveTyped && StrLen(erased) <= TailLetters) {
+        ReplaceBeforeCursor(erased, SubStr(part, same + 1))
+        OurField.part := part, OurField.old := now.text, OurField.written := OurField.before part OurField.after, OurField.retold := true
+        return
+    }
+    changes := TextChanges(OurField.part, part)
+    Loop changes.Length {
+        change := changes[changes.Length - A_Index + 1]
+        if (change.len = 0 && change.pos = 1 && OurField.part != "")   ; a new first word: together with the letter after it,
+            change.len := 1, change.text .= SubStr(OurField.part, 1, 1)       ; an empty place at the start of a line is not certain
+        upTo := change.pos + change.len - 1
+        if (OurField.part != "" && cursor != StrLen(OurField.before) + upTo) {
+            whole := ComValue(13, 0)
+            ComCall(7, now.field, "ptr*", whole)                ; DocumentRange
+            range := FitRange(now.field, whole, OurField.before, SubStr(OurField.part, 1, upTo))
+            if (!range || !SelectInField(now.field, EndOf(now.field, range)))
+                obstacle := "the cursor cannot be put to the words"
+        }
+        if (WinExist("A") != TargetHwnd)
+            obstacle := "another window is active"
+        if (obstacle != "")
+            return
+        ReplaceBeforeCursor(SubStr(OurField.part, change.pos, change.len), change.text)
+        OurField.part := SubStr(OurField.part, 1, change.pos - 1) change.text SubStr(OurField.part, change.pos + change.len)
+        OurField.old := now.text, OurField.written := OurField.before OurField.part OurField.after, OurField.retold := true
+        if (changes.Length = 1 && !change.len && cursor = StrLen(OurField.written) - StrLen(OurField.after) - StrLen(change.text))
+            return      ; words at the end: the cursor is right after them
+        cursor := -1
+        if !IsShown(now) {
+            obstacle := "the field did not follow a correction"
+            return
+        }
+    }
+    PutCursor(now, OurField.written, after)
+}
+
+; Waits until the program tells the text just typed.
+IsShown(now) {
+    start := A_TickCount
+    while (A_TickCount - start < 500) {
+        text := FieldText(now.field)
+        if (Letters(text) == Letters(OurField.written) && TakeUserChange({text: text, exact: false, isBrowser: false}, &obstacle))
+            return true
+        Sleep 0
+    }
+    return false
+}
+
+; Where the cursor belongs after our part has changed: it stays between the same
+; letters, and at the end of our part it goes along with the words.
+CursorAfterWriting(now, part) {
+    CursorPlace(now, &from, &cursor)
+    start := StrLen(OurField.before), end := start + StrLen(OurField.part)
+    if (cursor < start || cursor = start && OurField.part != "")
+        return cursor
+    return cursor > end ? cursor + StrLen(part) - StrLen(OurField.part) : start + StrLen(part)
+}
+
+; Puts the cursor after that many letters of the text, if it is not there.
+PutCursor(now, text, cursor) {
+    if !now.field
+        return
+    line := InStr(SubStr(text, 1, cursor), "`n", , -1)          ; the letters of its line before it
+    start := A_TickCount
+    while (A_TickCount - start < 500) {
+        try {
+            if (Letters(FieldText(now.field)) == Letters(text)) {       ; the program tells what was written
+                selection := FieldSelection(now.field)
+                before := selection ? TextBefore(now.field, selection) : "", wanted := SubStr(text, 1, cursor)
+                ; A browser does not tell all the empty lines, so there they do not count.
+                if (selection && RangeText(selection) = "" && (before == wanted || now.isBrowser && Letters(before) == Letters(wanted)))
+                    return
+                whole := ComValue(13, 0)
+                ComCall(7, now.field, "ptr*", whole)            ; DocumentRange
+                place := ComValue(13, 0)
+                ComCall(3, whole, "ptr*", place)                ; Clone
+                ComCall(14, place, "int", 0, "int", 0, "int", cursor, "ptr*", &moved := 0)     ; MoveEndpointByUnit: its start
+                ComCall(15, place, "int", 1, "ptr", place, "int", 0)
+                if (now.isBrowser || TextBefore(now.field, place) !== wanted) {        ; the letters are counted in another way
+                    range := FitRange(now.field, whole, SubStr(text, 1, line), SubStr(text, line + 1, cursor - line))
+                    place := range ? EndOf(now.field, range) : 0
+                }
+                if (place && SelectInField(now.field, place))
+                    return
+            }
+        }
+        Sleep 10
+    }
+}
+; LegacyIAccessible.Select(SELFLAG_TAKEFOCUS): the focus moves inside the page only, the
+; window does not come to the front.
+FocusInPage(element) {
+    pattern := ComValue(13, 0)
+    ComCall(16, element, "int", 10018, "ptr*", pattern)         ; GetCurrentPattern(LegacyIAccessiblePattern)
+    ComCall(3, pattern, "int", 1)
+}
+
+; The page an element is on, 0 in a program without pages.
+PageOf(element) {
+    walker := ComValue(13, 0)
+    ComCall(14, Automation(), "ptr*", walker)                   ; ControlViewWalker
+    Loop {
+        parent := ComValue(13, 0)
+        ComCall(3, walker, "ptr", element, "ptr*", parent)      ; GetParentElement
+        if !parent.Ptr
+            return 0
+        element := parent
+        ComCall(21, element, "int*", &type := 0)                ; CurrentControlType
+    } until (type = 50030)                                      ; Document
+    return element
+}
+
+; Erases the letters before the cursor and puts the text there as the field's own
+; input, so its Ctrl+Z goes on working. Nothing goes through the keyboard: the
+; window gets the messages it would get from Windows. One after the other, each
+; answered before the next: Chromium looks for further messages while it erases a
+; letter, and would put the new letters in before the rest is erased.
+ReplaceBeforeCursor(erased, text) {
+    window := FocusedWindow()
+    Loop StrLen(erased) {
+        if (Ord(SubStr(erased, A_Index, 1)) >> 10 = 0x37)       ; the second half of an emoji: erased together with the first
+            continue
+        TellWindow(window, 0x100, 8, 0x000E0001)                ; WM_KEYDOWN, Backspace
+        TellWindow(window, 0x102, 8, 0x000E0001)                ; WM_CHAR: an Edit erases at this one
+        TellWindow(window, 0x101, 8, 0xC00E0001)                ; WM_KEYUP
+    }
+    Loop StrLen(text)
+        TellWindow(window, 0x102, NumGet(StrPtr(text), (A_Index - 1) * 2, "ushort"), 1)
+}
+
+; With Ctrl held a browser drops spaces, digits and Latin letters and erases whole
+; words, so the next message waits until you have let go of it.
+TellWindow(window, message, letter, details) {
+    WaitModifiersReleased()
+    if !DllCall("SendMessageTimeoutW", "ptr", window, "uint", message, "ptr", letter, "ptr", details, "uint", 2, "uint", 5000, "ptr*", &answer := 0)
+        throw Error("the window does not answer")
+}
+
+; The window with the cursor: the control in Windows programs, the main window in
+; browsers and Qt.
+FocusedWindow() {
+    info := Buffer(72, 0), NumPut("uint", 72, info)
+    DllCall("GetGUIThreadInfo", "uint", DllCall("GetWindowThreadProcessId", "ptr", WinExist("A"), "ptr", 0, "uint"), "ptr", info)
+    return NumGet(info, 16, "ptr")
+}
+
+; Whether you hold a modifier key, as you do for Ctrl+Space. Nothing is typed then:
+; see TellWindow.
 ModifierHeld() {
     for key in ["Ctrl", "Shift", "Alt", "LWin", "RWin"]
         if GetKeyState(key, "P")
@@ -1306,135 +1660,31 @@ ModifierHeld() {
 }
 
 WaitModifiersReleased() {
+    if !ModifierHeld()
+        return
     while ModifierHeld()
         Sleep 10
+    Sleep 50        ; the window learns of the release only when it takes it from its queue
 }
 
-FieldIsEmpty(field) {
-    try {
-        whole := ComValue(13, 0)
-        ComCall(7, field, "ptr*", whole)                        ; DocumentRange
-        return Trim(RangeText(whole), " `t`r`n") = ""
-    }
-    return false
+; The keys of the user, told by Windows without holding them back (raw input). While
+; you type, no text is written: a letter the field has not told yet would be lost.
+; Keys sent by programs have no keyboard (handle 0) and do not count.
+WatchUserKeys() {
+    device := Buffer(16, 0)
+    NumPut("ushort", 1, "ushort", 6, "uint", 0x100, "ptr", A_ScriptHwnd, device)    ; keyboard, RIDEV_INPUTSINK
+    DllCall("RegisterRawInputDevices", "ptr", device, "uint", 1, "uint", 16)
+    OnMessage(0xFF, OnUserKey)      ; WM_INPUT
 }
 
-; A recording ended while another window was active, with its beginning already in
-; the field: the end is added when that window is active again. Checked until
-; then; a new recording forgets it.
-FinishPending() {
-    global PendingText
-    if (PendingText = "" || Recording || Busy) {
-        SetTimer FinishPending, 0
-        return
-    }
-    if (ModifierHeld() || !(field := LiveField(&obstacle)) || !FindTyped(field, LiveTyped))
-        return
-    if !SetTyped(field, PendingText)
-        return
-    LogEvent("the final text is in now, field check: " FieldCheck(PendingText))
-    PendingText := ""
-    SetTimer FinishPending, 0
-}
-
-; Puts the final text in; false if the cursor is not in the field of this
-; recording. Then it stays in Claude Code, and if its beginning is in the field,
-; the end is added as soon as you are back there. A program whose field cannot be
-; read gets all of it pasted where the cursor is.
-InsertFinal(text) {
-    global PendingText
-    WaitModifiersReleased()
-    if LiveSent
-        return true
-    if (WinExist("A") != TargetHwnd || LiveFieldId != "" || FocusedField()) {
-        wasCritical := A_IsCritical
-        Critical
-        field := LiveField(&obstacle)
-        if (LiveTyped != "")
-            done := field && FindTyped(field, LiveTyped) && SetTyped(field, text)
-        else if done := field != 0
-            PasteText(text)
-        Critical wasCritical
-        if (!done && LiveTyped != "") {
-            PendingText := text
-            SetTimer FinishPending, 200
-        }
-        return done
-    }
-    PasteText(text)
-    return true
-}
-
-; For the log: whether the field now holds exactly the text the hook captured.
-; Its line "captured N chars" and this one must tell the same number.
-FieldCheck(text) {
-    if !(field := FocusedField())
-        return "the field cannot be read"
-    start := A_TickCount        ; the program shows what it was sent a moment later
-    while (!(found := FindTyped(field, text)) && A_TickCount - start < 500)
-        Sleep 10
-    return found ? "exact, " StrLen(RangeText(found)) " chars" : "DIFFERENT"
-}
-
-; Escape: takes the typed words out again, if the field is still there.
-EraseTyped() {
-    global LiveTyped
-    WaitModifiersReleased()
-    if (LiveTyped = "" || !(field := LiveField(&obstacle)))
-        return
-    if ((range := FindTyped(field, LiveTyped)) && SelectInField(field, range)) {
-        DeleteSelection()
-        LiveTyped := ""
-    }
-}
-
-; Turns the words typed before into the given text. The changes are made from
-; the last to the first, so the places of the others stay right. False if the
-; field did not follow; LiveTyped then holds what is really in it.
-SetTyped(field, text) {
-    global LiveTyped
-    if (SubStr(text, 1, StrLen(LiveTyped)) == LiveTyped && CursorAfterTyped(field)) {
-        TypeIntoField(SubStr(text, StrLen(LiveTyped) + 1))
-        LiveTyped := text
-        return true
-    }
-    changes := TextChanges(LiveTyped, text)
-    Loop changes.Length {
-        change := changes[changes.Length - A_Index + 1]
-        if (change.len = 0 && change.pos = 1)       ; a new first word: together with the letter after it,
-            change.len := 1, change.text .= SubStr(LiveTyped, 1, 1)     ; an empty place at the start of a line is not certain
-        range := FindPart(field, change.pos + change.len, 0)      ; the place after the wrong letters
-        if (!range || !SelectInField(field, range) || WinExist("A") != TargetHwnd)
-            return false
-        ReplaceBeforeCursor(change.len, change.text)
-        LiveTyped := SubStr(LiveTyped, 1, change.pos - 1) change.text SubStr(LiveTyped, change.pos + change.len)
-        if !(range := WaitTyped(field))
-            return false
-    }
-    return CursorToEnd(field)
-}
-
-; Puts the cursor right after the typed words.
-CursorToEnd(field) {
-    if !(range := FindTyped(field, LiveTyped))
-        return false
-    ComCall(15, range, "int", 0, "ptr", range, "int", 1)        ; MoveEndpointByRange: start to its own end
-    return SelectInField(field, range)
-}
-
-ReplaceBeforeCursor(count, text) {
-    if count
-        SendInput "{Blind}{Backspace " count "}"
-    TypeIntoField(text)
-}
-
-TypeIntoField(text) {
-    if (text != "")
-        SendInput "{Blind}{Text}" text
-}
-
-DeleteSelection() {
-    SendInput "{Blind}{Delete}"
+OnUserKey(wParam, lParam, *) {
+    global UserKeyTick
+    input := Buffer(64, 0), size := 64
+    DllCall("GetRawInputData", "ptr", lParam, "uint", 0x10000003, "ptr", input, "uint*", &size, "uint", 24)     ; RID_INPUT
+    key := NumGet(input, 30, "ushort")          ; its virtual key code
+    isModifier := key >= 0x10 && key <= 0x12 || key = 0x5B || key = 0x5C       ; Shift, Ctrl, Alt, Win: no letter yet
+    if (NumGet(input, 8, "ptr") && !isModifier)
+        UserKeyTick := A_TickCount
 }
 
 ; What to change in the old text to get the new one: a list of {pos, len, text}.
@@ -1505,86 +1755,382 @@ JoinWords(words, first, count) {
 SamePrefix(a, b) {
     n := Min(StrLen(a), StrLen(b))
     Loop n
-        if (SubStr(a, A_Index, 1) !== SubStr(b, A_Index, 1))
-            return A_Index - 1
-    return n
+        if (SubStr(a, A_Index, 1) !== SubStr(b, A_Index, 1)) {
+            n := A_Index - 1
+            break
+        }
+    return n && (Ord(SubStr(a, n, 1)) >> 10) = 0x36 ? n - 1 : n      ; not between the two halves of an emoji
 }
 
-; The field with the cursor as a UI Automation text (IUIAutomationTextPattern),
-; 0 if there is none that can be typed into. id is its number in its program,
-; address that of the page it is on, "" in a program without pages.
-FocusedField(&id := "", &address := "") {
-    static automation := ComObject("{ff48dba4-60ef-4201-aa87-54103eef594e}", "{30cbe57d-d9d0-452a-ab13-7ac5ac4825ee}")
-    id := "", address := ""
-    try {
-        element := ComValue(13, 0)
-        ComCall(8, automation, "ptr*", element)                 ; GetFocusedElement
-        ComCall(21, element, "int*", &type := 0)                ; CurrentControlType
-        if (type != 50004)                                      ; Edit
-            return 0
-        value := ComValue(13, 0)
-        ComCall(16, element, "int", 10002, "ptr*", value)       ; GetCurrentPattern(ValuePattern)
-        if value.Ptr {
-            ComCall(5, value, "int*", &readOnly := 0)           ; CurrentIsReadOnly
-            if readOnly
-                return 0
-        }
-        field := ComValue(13, 0)
-        ComCall(16, element, "int", 10014, "ptr*", field)       ; GetCurrentPattern(TextPattern)
-        if !field.Ptr
-            return 0
-        FieldPlace(automation, element, &id, &address)
-        return field
+; ---- the final text, Escape
+
+; Puts the final text in; false if the field with our words does not have the
+; cursor. Then it stays in Claude Code, and it goes in as soon as you are back
+; there. In a program whose field cannot be read it is pasted where the cursor is, in
+; the window of the start.
+InsertFinal(text) {
+    global PendingText
+    WaitModifiersReleased()
+    if (LiveTyped = "" && WinExist("A") != TargetHwnd)
+        return false
+    wasCritical := A_IsCritical
+    Critical
+    start := A_TickCount        ; the program can tell the last words a moment later
+    while (!(done := PutWords(text, &obstacle)) && A_TickCount - start < 1000 && (LiveTyped != "" || ReadField(&unread)))
+        Sleep 20
+    Critical wasCritical
+    if done
+        return true
+    LogEvent("the final text cannot go into the field: " obstacle)
+    if (LiveTyped = "") {
+        PasteText(text)
+        return true
     }
-    return 0
+    PendingText := text
+    SetTimer FinishPending, 200
+    return false
 }
 
-FieldPlace(automation, element, &id, &address) {
-    ComCall(4, element, "ptr*", &numbers := 0)                  ; GetRuntimeId
-    id := "", address := ""
-    for number in ComValue(0x2003, numbers, 1)
-        id .= number "."
-    walker := ComValue(13, 0)
-    ComCall(14, automation, "ptr*", walker)                     ; ControlViewWalker
-    Loop 100 {
-        parent := ComValue(13, 0)
-        ComCall(3, walker, "ptr", element, "ptr*", parent)      ; GetParentElement
-        if !parent.Ptr
-            return
-        element := parent
-        ComCall(21, element, "int*", &type := 0)
-        if (type != 50030)                                      ; Document: the page
-            continue
-        value := ComValue(13, 0)
-        ComCall(16, element, "int", 10002, "ptr*", value)
-        if value.Ptr {
-            ComCall(4, value, "ptr*", &bstr := 0)               ; CurrentValue
-            address := bstr ? StrGet(bstr, "UTF-16") : ""
-            DllCall("oleaut32\SysFreeString", "ptr", bstr)
-        }
+; Checked until the field with our words has the cursor again; a new recording
+; forgets it.
+FinishPending() {
+    global PendingText
+    if (PendingText = "" || Recording || Busy) {
+        SetTimer FinishPending, 0
         return
     }
+    if !PutWords(PendingText, &obstacle)
+        return
+    LogEvent("the final text is in now, field check: " FieldCheck(PendingText))
+    PendingText := ""
+    SetTimer FinishPending, 0
 }
 
-; The words typed before, as a range of the field; 0 if they are not there. If
-; they are there twice, the last ones.
-FindTyped(field, typed) {
+; For the log: whether the field now holds exactly the text the hook captured.
+; Its line "captured N chars" and this one must tell the same number.
+FieldCheck(text) {
+    if !OurField
+        return "the field cannot be read"
+    start := A_TickCount        ; the program shows what it was sent a moment later
+    while (!(same := (now := ReadField(&obstacle)) && Letters(now.text) == Letters(OurField.written)) && A_TickCount - start < 1000)
+        Sleep 20
+    own := StrLen(OurField.part) - StrLen(text)
+    return (same ? "exact, " : "DIFFERENT, ") StrLen(text) " chars" (own || OurField.part !== text ? " and your own changes" : "")
+}
+
+; Escape: our words are taken out, the user's own letters stay.
+EraseTyped() {
+    global LiveTyped
+    if !OurField
+        return
+    start := A_TickCount
+    while (!PutWords("", &obstacle) && A_TickCount - start < 1000)
+        Sleep 20
+    LiveTyped := ""
+}
+
+; How the words of this recording go in, and why.
+LogWay(way) {
+    global CorrectionWay
+    if (way != CorrectionWay)
+        LogEvent("words go in " way)
+    CorrectionWay := way
+}
+
+; ---- reading
+
+; The field with the cursor, 0 and why not if it cannot be read and written:
+;   text    its text; exact: it is told letter for letter and is all the field has, so
+;           it can be written back; why: why not
+;   element, field (its IUIAutomationTextPattern, 0 if none), lines (what is in it)
+ReadField(&obstacle) {
+    obstacle := ""
+    now := {text: "", exact: true, why: "", field: 0, lines: [], isBrowser: false, isCodeMirror: false}
     try {
-        whole := ComValue(13, 0)
-        ComCall(7, field, "ptr*", whole)                        ; DocumentRange
-        text := RangeText(whole)
-        pos := InStr(text, typed, true, -1)
-        return pos ? FitRange(field, whole, SubStr(text, 1, pos - 1), typed) : 0
-    }
+        now.element := FocusedElement(true)
+        ComCall(53, now.element, "int*", &type := 0)            ; CachedControlType
+        value := ComValue(13, 0), field := ComValue(13, 0)
+        ComCall(16, now.element, "int", 10002, "ptr*", value)   ; GetCurrentPattern(ValuePattern)
+        ComCall(16, now.element, "int", 10014, "ptr*", field)   ; GetCurrentPattern(TextPattern)
+        readOnly := 0
+        if value.Ptr
+            ComCall(5, value, "int*", &readOnly)                ; CurrentIsReadOnly
+        ; An Edit, or a Document that takes a text (a field of several lines in Windows
+        ; programs); the page of a browser is a Document, too, but a read-only one.
+        if !(type = 50004 && (value.Ptr || field.Ptr) || type = 50030 && value.Ptr) || readOnly {
+            obstacle := "no field that can be read and written"
+            return 0
+        }
+        now.field := field.Ptr ? field : 0
+        now.isBrowser := CachedText(now.element, 30024) = "Chrome"      ; FrameworkId, also of Electron programs
+        if now.isBrowser                                        ; in other programs these are scroll bars
+            now.lines := CachedChildren(now.element)
+        now.isCodeMirror := InStr(CachedText(now.element, 30012), "cm-content") > 0
+        if now.isCodeMirror
+            now.text := EditorText(now)
+        else if now.lines.Length
+            now.text := PlainLines(now)
+        else
+            now.why := "a plain field, its Ctrl+Z would be lost"
+        if InStr(now.text, Chr(0xFFFC))                         ; an emoji of Telegram, a picture
+            now.why := "a picture in the text"
+        if (OurField ? OurField.typed : Corrections = "words")      ; typing needs the text only as the program tells it
+            now.why := "chosen in the menu, or the field did not take the whole text"
+        now.exact := now.why = ""
+        if (!now.exact && now.field) {
+            now.text := FieldText(now.field)
+            if (value.Ptr && !now.lines.Length) {               ; an empty field tells its hint as its text
+                ComCall(4, value, "ptr*", &bstr := 0)           ; CurrentValue
+                if (TakeString(bstr) = "")
+                    now.text := ""
+            }
+        }
+        return now
+    } catch as e
+        obstacle := "the field cannot be read: " e.Message
     return 0
 }
 
-; Letters pos to pos + len - 1 of the words typed before, as a range of the field.
-FindPart(field, pos, len) {
-    if !(typed := FindTyped(field, LiveTyped))
-        return 0
-    try return FitRange(field, typed, TextBefore(field, typed) SubStr(LiveTyped, 1, pos - 1), SubStr(LiveTyped, pos, len))
-    return 0
+; The text of an editor other than CodeMirror: one paragraph with nothing but text in
+; it. Bold, a link, code, a list or a quotation is an element of its own inside, and it
+; would be lost; several paragraphs would become one with line breaks.
+PlainLines(now) {
+    ComCall(53, now.lines[1], "int*", &type := 0)
+    isParagraph := type != 50020                                ; Text
+    parts := isParagraph ? CachedChildren(now.lines[1]) : now.lines
+    if (isParagraph && now.lines.Length > 1)
+        now.why := "several paragraphs"
+    text := ""
+    for part in parts {
+        ComCall(53, part, "int*", &type)
+        if (type != 50020 || CachedChildren(part).Length)
+            now.why := "more than plain text in the field"
+        text .= CachedText(part, 30005)
+    }
+    if !IsUniform(now.field)
+        now.why := "more than plain text in the field"
+    return text = "`n" ? "" : text                              ; an empty paragraph has a line break in it
+}
+; Whether all the text looks the same: font, size, weight, italic, underline, strikethrough.
+IsUniform(field) {
+    whole := ComValue(13, 0)
+    ComCall(7, field, "ptr*", whole)                            ; DocumentRange
+    for attribute in [40005, 40006, 40007, 40014, 40030, 40026] {
+        value := Buffer(24, 0)
+        ComCall(9, whole, "int", attribute, "ptr", value)       ; GetAttributeValue
+        type := NumGet(value, 0, "ushort")
+        DllCall("oleaut32\VariantClear", "ptr", value)
+        if (type = 13)          ; "mixed"
+            return false
+    }
+    return true
+}
+
+; The text of the CodeMirror editor (OpenChamber): each line is an element of its own,
+; with pieces of text and chips in it. Its value is not enough: Chromium drops one
+; of several empty lines, and a file chip reads as its label.
+EditorText(now) {
+    text := ""
+    if !(now.lines.Length && AllLinesDrawn(now.element, now.lines)) {
+        now.why := "a long text, only a part of it is drawn"
+        return ""
+    }
+    for line in now.lines {
+        text .= A_Index > 1 ? "`n" : ""
+        for piece in LinePieces(line)
+            text .= piece.text
+    }
+    if InStr(text, Chr(1))
+        now.why := "a link chip that does not tell its address"
+    return text
+}
+; The pieces of a line: what is shown and the text behind it.
+LinePieces(line) {
+    pieces := []
+    for part in CachedChildren(line) {
+        shown := StrReplace(CachedText(part, 30005), "`n")      ; an empty line has a line break in it
+        ComCall(53, part, "int*", &type := 0)
+        if (type = 50020)                                       ; Text
+            pieces.Push({shown: shown, text: shown})
+        else {
+            for label in CachedChildren(part)
+                shown .= CachedText(label, 30005)
+            pieces.Push({shown: shown, text: ChipText(shown, StrSplit(CachedText(part, 30013), "`n")[1])})
+        }
+    }
+    return pieces
+}
+
+; The text behind a chip of OpenChamber, from its label and the tooltip, which has the
+; full name: @src/plan.md, $skill, #snippet, [picture.png], [name](C:/path). The tooltip
+; of other links does not tell the address: Chr(1).
+ChipText(label, tip) {
+    if (SubStr(tip, 1, 1) = "@" && InStr(tip, label) || tip == "$" label || tip == "#" label)
+        return tip
+    if (tip == label)
+        return "[" label "]"
+    if RegExMatch(tip, "^(/|[A-Za-z]:/)")
+        return "[" label "](" (InStr(tip, " ") ? "<" tip ">" : tip) ")"
+    return Chr(1)
+}
+
+; CodeMirror draws only the lines near the visible ones and leaves an empty space for
+; the others, of which nothing is told: the text just seems to be shorter. With
+; all lines drawn they follow each other, and the field ends as far below the last
+; one as it begins above the first. A field that is no higher than the area it
+; scrolls in is visible as a whole, and then all of it is drawn (a short text in a
+; tall field).
+AllLinesDrawn(element, lines) {
+    CachedPlace(element, &fieldTop, &fieldBottom)
+    CachedPlace(lines[1], &firstTop, &bottom)
+    for line in lines {
+        CachedPlace(line, &top, &nextBottom)
+        if (top - bottom > 3)       ; the places are rounded
+            return false
+        bottom := nextBottom
+    }
+    if (Abs((firstTop - fieldTop) - (fieldBottom - bottom)) <= 3)
+        return true
+    area := ComValue(13, 0), rect := Buffer(16)
+    ComCall(3, RawWalker(), "ptr", element, "ptr*", area)       ; GetParentElement
+    ComCall(43, area, "ptr", rect)                              ; CurrentBoundingRectangle
+    return fieldBottom - fieldTop <= NumGet(rect, 12, "int") - NumGet(rect, 4, "int")
+}
+
+; How many letters of the text stand before the selection and up to its end (the
+; same number for a mere cursor). In CodeMirror the line is told by the element the
+; place is in: empty lines look alike in the texts.
+CursorPlace(now, &from, &to) {
+    from := to := StrLen(now.text)
+    if !(now.field && (selection := FieldSelection(now.field)))
+        return
+    from := LettersBefore(now, selection, 0), to := LettersBefore(now, selection, 1)
+}
+
+LettersBefore(now, range, whichEnd) {
+    place := ComValue(13, 0)
+    ComCall(3, range, "ptr*", place)                            ; Clone
+    ComCall(15, place, "int", 1 - whichEnd, "ptr", range, "int", whichEnd)      ; MoveEndpointByRange: both ends there
+    if !(now.isCodeMirror && now.exact)
+        return Min(StrLen(now.text), StrLen(TextBefore(now.field, place)))
+    element := ComValue(13, 0)
+    ComCall(11, place, "ptr*", element)                         ; GetEnclosingElement
+    count := 0
+    for line in now.lines {
+        if IsInside(element, line) {
+            start := ComValue(13, 0)
+            ComCall(4, now.field, "ptr", line, "ptr*", start)   ; RangeFromChild
+            ComCall(15, start, "int", 1, "ptr", place, "int", 0)
+            shown := StrLen(StrReplace(RangeText(start), "`n"))
+            for piece in LinePieces(line) {
+                if (shown < StrLen(piece.shown))
+                    return count + (piece.shown == piece.text ? shown : 0)
+                count += StrLen(piece.text), shown -= StrLen(piece.shown)
+            }
+            return count
+        }
+        for piece in LinePieces(line)
+            count += StrLen(piece.text)
+        count++
+    }
+    return StrLen(now.text)
+}
+; Whether the element is the line or a part of it.
+IsInside(element, line) {
+    Loop 5 {
+        ComCall(3, Automation(), "ptr", element, "ptr", line, "int*", &same := 0)   ; CompareElements
+        if same
+            return true
+        parent := ComValue(13, 0)
+        ComCall(3, RawWalker(), "ptr", element, "ptr*", parent)     ; GetParentElement
+        if !parent.Ptr
+            return false
+        element := parent
+    }
+    return false
+}
+
+; The element with the cursor; withContents: together with everything in it, read
+; in one go (names, types, classes, places).
+FocusedElement(withContents := false) {
+    element := ComValue(13, 0)
+    if withContents
+        ComCall(12, Automation(), "ptr", ContentsRequest(), "ptr*", element)    ; GetFocusedElementBuildCache
+    else
+        ComCall(8, Automation(), "ptr*", element)               ; GetFocusedElement
+    return element
+}
+
+; UI Automation. By default its commands to a field also move the focus there, and with
+; it the window comes to the front; that is switched off.
+Automation() {
+    static automation := 0
+    if !automation {
+        automation := ComObject("{E22AD333-B25F-460C-83D0-0581107395C9}", "{34723AFF-0C9D-49D0-9896-7AB52DF8CD8A}")    ; CUIAutomation8, IUIAutomation2
+        ComCall(59, automation, "int", 0)                       ; AutoSetFocus
+    }
+    return automation
+}
+
+ContentsRequest() {
+    request := ComValue(13, 0)
+    ComCall(20, Automation(), "ptr*", request)                  ; CreateCacheRequest
+    for property in [30001, 30003, 30005, 30012, 30013, 30024]  ; BoundingRectangle, ControlType, Name, ClassName, HelpText, FrameworkId
+        ComCall(3, request, "int", property)                    ; AddProperty
+    ComCall(7, request, "int", 7)                               ; TreeScope: the element and all in it
+    everything := ComValue(13, 0)
+    ComCall(17, Automation(), "ptr*", everything)               ; RawViewCondition
+    ComCall(9, request, "ptr", everything)                      ; TreeFilter
+    return request
+}
+
+CachedChildren(element) {
+    list := [], children := ComValue(13, 0)
+    ComCall(19, element, "ptr*", children)                      ; GetCachedChildren
+    if !children.Ptr
+        return list
+    ComCall(3, children, "int*", &count := 0)
+    Loop count {
+        child := ComValue(13, 0)
+        ComCall(4, children, "int", A_Index - 1, "ptr*", child)
+        list.Push(child)
+    }
+    return list
+}
+
+; A property of the element read in one go: Name 30005, ClassName 30012, HelpText
+; 30013 (the tooltip), FrameworkId 30024.
+CachedText(element, property) {
+    value := Buffer(24, 0)
+    ComCall(12, element, "int", property, "ptr", value)         ; GetCachedPropertyValue
+    text := NumGet(value, 0, "ushort") = 8 && NumGet(value, 8, "ptr") ? StrGet(NumGet(value, 8, "ptr"), "UTF-16") : ""
+    DllCall("oleaut32\VariantClear", "ptr", value)
+    return text
+}
+
+CachedPlace(element, &top, &bottom) {
+    rect := Buffer(16)
+    ComCall(75, element, "ptr", rect)                           ; CachedBoundingRectangle
+    top := NumGet(rect, 4, "int"), bottom := NumGet(rect, 12, "int")
+}
+
+RawWalker() {
+    walker := ComValue(13, 0)
+    ComCall(16, Automation(), "ptr*", walker)                   ; RawViewWalker
+    return walker
+}
+
+; The text of a BSTR a program returned; frees it.
+TakeString(bstr) {
+    text := bstr ? StrGet(bstr, "UTF-16") : ""
+    DllCall("oleaut32\SysFreeString", "ptr", bstr)
+    return text
+}
+
+FieldText(field) {
+    whole := ComValue(13, 0)
+    ComCall(7, field, "ptr*", whole)                            ; DocumentRange
+    return RangeText(whole)
 }
 
 ; Moves the ends of the range so that it holds the given text, standing after the
@@ -1664,28 +2210,28 @@ SelectInField(field, range) {
     return false
 }
 
-; Whether the cursor stands right after the words typed before. Anywhere is right
-; before the first word.
-CursorAfterTyped(field) {
-    if (LiveTyped = "")
-        return true
+; The place right after the range. If an empty line follows, Chromium takes the
+; beginning of that line for the same place, and the cursor went there. So the
+; place is taken from the piece of text the last letter is in, if that ends there.
+EndOf(field, range) {
+    end := ComValue(13, 0)
+    ComCall(3, range, "ptr*", end)                              ; Clone
+    ComCall(15, end, "int", 0, "ptr", range, "int", 1)          ; MoveEndpointByRange: its start to the end
+    letter := ComValue(13, 0)
+    ComCall(3, end, "ptr*", letter)
+    ComCall(14, letter, "int", 0, "int", 0, "int", -1, "ptr*", &moved := 0)     ; MoveEndpointByUnit: one letter back
+    ComCall(15, letter, "int", 1, "ptr", letter, "int", 0)
     try {
-        now := FieldSelection(field)
-        return now && RangeText(now) = "" && SubStr(TextBefore(field, now), -StrLen(LiveTyped)) == LiveTyped
+        element := ComValue(13, 0), piece := ComValue(13, 0)
+        ComCall(11, letter, "ptr*", element)                    ; GetEnclosingElement
+        ComCall(4, field, "ptr", element, "ptr*", piece)        ; RangeFromChild
+        ComCall(15, piece, "int", 0, "ptr", piece, "int", 1)
+        if (TextBefore(field, piece) == TextBefore(field, end))
+            return piece
     }
-    return false
+    return end
 }
 
-; Waits until the field shows LiveTyped.
-WaitTyped(field) {
-    start := A_TickCount
-    while (A_TickCount - start < 500) {
-        if (range := FindTyped(field, LiveTyped))
-            return range
-        Sleep 0
-    }
-    return 0
-}
 ; Second press (or the countdown reaching RecForceStopAt): stop, wait for the hook, paste.
 ; Every way a recording ends sets Busy until the text is pasted: a Ctrl+Space
 ; pressed meanwhile is ignored instead of starting a
