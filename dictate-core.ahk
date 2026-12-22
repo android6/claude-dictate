@@ -1367,9 +1367,7 @@ ReadAndWrite(text, &obstacle) {
     part := WithUserChange(LiveTyped, OurField.spoken, text)
     stopped := OurField.spoken !== OurField.part
     if (part !== OurField.part || LiveTyped = "") {
-        ; The first word waits longer: the recording may have been started before the line was
-        ; finished, and a letter typed after the word would stand behind it.
-        if (A_TickCount - UserKeyTick < (Recording && OurField.part = "" ? 1000 : 400))
+        if (A_TickCount - UserKeyTick < 400)
             obstacle := "you are typing"
         else if (now.exact && !OurField.typed && !IsPresent(now))
             obstacle := "the field has just changed"

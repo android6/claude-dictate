@@ -69,7 +69,7 @@ Checked on a bench on a hidden desktop, OpenChamber also by real dictation, Tele
 | Cursor and scrolling stay | for the command the focus goes from the field to the page and comes back at once, all within one picture: without the focus the editor does not ask where the cursor is and keeps it itself |
 | Empty lines | in CodeMirror the text is read line by line: the text of the field as a whole loses them |
 | Chips of files and commands | the full name comes from the tooltip: `@src/plan.md`, `$skill`, `#snippet`, `[name.md](C:/path/name.md)`; an attached picture is told by its file name: `[image-1.png]` |
-| The user is typing | the words wait for a pause of 0.4 s, else a letter not shown yet would be lost; the first word waits for a second, so as not to land in the middle of an unfinished line |
+| The user is typing | the words wait for a pause of 0.4 s, else a letter not shown yet would be lost |
 | The browser told an old text | before writing, a harmless command makes it tell the present one (`IsPresent`) |
 
 ## Writing the words
