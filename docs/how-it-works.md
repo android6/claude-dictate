@@ -1,9 +1,9 @@
 # Как устроено
 
 Файлы, профили и внутреннее устройство claude-dictate. Для тех, кто читает или меняет код;
-пользователю хватает [README.ru.md](../README.ru.md).
+пользователю хватает [README.md](../README.md).
 
-Подробнее: [живой ввод](live-typing.ru.md), [сбои записи](recording-failures.ru.md).
+Подробнее: [живой ввод](live-typing.md), [сбои записи](recording-failures.md).
 
 ## Файлы
 

@@ -1,9 +1,9 @@
 # How it works
 
 Files, profiles and the inside of claude-dictate. For those who read or change the code; users need
-only [README.md](../README.md).
+only [README.en.md](../README.en.md).
 
-More: [live typing](live-typing.md), [recording failures](recording-failures.md).
+More: [live typing](live-typing.en.md), [recording failures](recording-failures.en.md).
 
 ## Files
 

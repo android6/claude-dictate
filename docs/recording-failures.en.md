@@ -1,7 +1,7 @@
 # Recording failures
 
 How `dictate-core.ahk` notices that a dictation is not going on, and what it does. For those who
-read or change the code; users need only [README.md](../README.md).
+read or change the code; users need only [README.en.md](../README.en.md).
 
 ## Three failures at the start of a recording
 

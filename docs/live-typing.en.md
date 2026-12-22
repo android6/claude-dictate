@@ -1,7 +1,7 @@
 # Live typing
 
 How `dictate-core.ahk` puts words into the field of another program while recording. For those who
-read or change the code; users need only [README.md](../README.md).
+read or change the code; users need only [README.en.md](../README.en.md).
 
 ## Why this way
 

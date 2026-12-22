@@ -1,6 +1,6 @@
 # claude-dictate
 
-English · [Русский](README.ru.md)
+English · [Русский](README.md)
 
 Voice typing for Windows in any program, on the speech recognition of Claude Code. Press
 Ctrl+Space, speak: **the words appear right in the input field while you speak**, and
@@ -20,13 +20,16 @@ corrections are made in place. Press Ctrl+Space again and the final text is ther
 
 ## Getting started
 
-1. Copy the folder anywhere and double-click `dictate-start.ahk`.
-2. The first time it asks for the Claude profile. With one account just press OK.
-3. A console with Claude Code opens. If it asks whether to trust the folder, answer Yes.
+1. Copy the folder anywhere. Speech is recognized as Russian by default: for English change
+   `"language": "ru"` to `"en"` in `dictate-settings.json`.
+2. Double-click `dictate-start.ahk`. The first time it asks for the Claude profile. With one account just press OK.
+3. A console with Claude Code opens and minimizes itself after a few seconds. If Claude Code asks about
+   the login or trust in the folder, it stays open: log in, answer Yes about the folder, then press
+   `Reload` in the menu.
 4. `○ ready` appears in a corner of the screen: you can dictate.
 
-Then choose `Claude window: hidden` in the menu so that the console is out of the way, and
-`Autostart` to start with Windows. The menu: right-click `○ ready` or the green "H" in the tray.
+The menu: right-click `○ ready` or the green "H" in the tray. `Claude window: hidden` takes the console
+off the taskbar, too. The script does not start with Windows by itself; `Autostart` turns that on.
 
 ## Dictating
 
@@ -93,8 +96,8 @@ speaking for nothing. A click closes it.
 
 ## Inside
 
-[How it works](docs/how-it-works.md) · [live typing](docs/live-typing.md) ·
-[recording failures](docs/recording-failures.md)
+[How it works](docs/how-it-works.en.md) · [live typing](docs/live-typing.en.md) ·
+[recording failures](docs/recording-failures.en.md)
 
 ## License
 

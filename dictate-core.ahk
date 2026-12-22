@@ -28,7 +28,7 @@ OnError ShowErrorOnce
 global ClaudeExe         := Cfg("claudeExe", "")            ; "" = look up claude.exe in PATH
 global HotkeyToggle      := Cfg("hotkey", "^Space")         ; start / stop and paste
 global HotkeyCancel      := Cfg("cancelKey", "Escape")      ; abort, only while recording
-global WindowMode        := Cfg("windowMode", "visible")    ; hidden | minimized | visible
+global WindowMode        := Cfg("windowMode", "minimized")   ; hidden | minimized | visible
 global ClaudeDebugFile   := Cfg("claudeDebugFile", "")      ; "" = Claude Code writes no debug log
 global IndicatorXPercent := Cfg("indicatorXPercent", 90)
 global IndicatorYPercent := Cfg("indicatorYPercent", 90)
