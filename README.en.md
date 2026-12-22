@@ -94,10 +94,16 @@ speaking for nothing. A click closes it.
 - The first word sometimes shows up only at the end: Claude Code does not show it earlier.
 - Windows only, at most 10 minutes per recording.
 
+## Something similar in Claude itself
+
+The Claude desktop app has dictation into almost any app, too:
+[Quick write](https://support.claude.com/en/articles/18981055-use-quick-write-in-claude-desktop).
+Give it a try as well.
+
 ## Inside
 
-[How it works](docs/how-it-works.en.md) · [live typing](docs/live-typing.en.md) ·
-[recording failures](docs/recording-failures.en.md)
+[How it works](docs/how-it-works.en.md) · [Live typing](docs/live-typing.en.md) ·
+[Recording failures](docs/recording-failures.en.md)
 
 ## License
 

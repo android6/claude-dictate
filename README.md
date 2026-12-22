@@ -94,10 +94,16 @@ Ctrl+Space и говорите: **слова появляются прямо в 
 - Первое слово иногда появляется только в конце: раньше Claude Code его не показывает.
 - Только Windows, не больше 10 минут за одну запись.
 
+## Похожее в самом Claude
+
+В настольном приложении Claude тоже есть диктовка почти в любую программу:
+[Quick write](https://support.claude.com/en/articles/18981055-use-quick-write-in-claude-desktop).
+Попробуйте и её.
+
 ## Что внутри
 
-[Как устроено](docs/how-it-works.md) · [живой ввод](docs/live-typing.md) ·
-[сбои записи](docs/recording-failures.md)
+[Как устроено](docs/how-it-works.md) · [Живой ввод](docs/live-typing.md) ·
+[Сбои записи](docs/recording-failures.md)
 
 ## Лицензия
 
