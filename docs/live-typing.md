@@ -58,7 +58,7 @@ The reason is in `dictate.log`: `words go in …`.
 | plain field of a browser, Lexical | words | yes |
 | field of a Windows program (Edit) | words | only the last correction: the field remembers one step |
 | RichEdit, WPF, a bare `contenteditable` | words | yes, together with what was typed right before the dictation |
-| Telegram | words | not pressed; by the source it works |
+| Telegram | words | yes, at the first press; after that come the words in between. Bold stays. After writing the whole text bold is gone and Ctrl+Z does nothing |
 
 Checked on a bench on a hidden desktop, OpenChamber also by real dictation, Telegram in Saved Messages.
 
