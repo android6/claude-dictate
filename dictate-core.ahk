@@ -1,16 +1,13 @@
-#Requires AutoHotkey v2.0
+#Requires AutoHotkey v2.0 64-bit
 #SingleInstance Force
-SendMode "Input"
 DetectHiddenWindows true
 
 ; ------------------------------------------------------------------
 ; claude-dictate: global voice dictation via Claude Code's /voice.
 ;
-; Universal script, knows nothing about profiles or OpenChamber.
-; Start it once: it opens Claude Code (settings from dictate-settings.json
-; next to this script) in a classic console window and waits for the hotkey.
-; Keys are posted straight into that console, so the focus never leaves
-; the window you are dictating into.
+; It opens Claude Code (settings from dictate-settings.json next to this script)
+; in a classic console window and waits for the hotkey. Keys are written straight
+; into that console, so the focus never leaves the window you are dictating into.
 ;
 ; Not meant to be run by hand: dictate-start.ahk starts it with one argument,
 ;   dictate-core.ahk default        Claude Code with its default config (~/.claude)
@@ -121,6 +118,7 @@ if (WindowMode != "hidden" && WindowMode != "minimized" && WindowMode != "visibl
     ExitApp
 }
 
+TrimLog()
 A_IconTip := "claude-dictate (" (ConfigDir != "" ? ConfigDir : "default config") ")"
 CreateTrayMenu()      ; before StartClaudeWindow: ApplyWindowMode marks the menu
 OnExit CloseClaudeWindow   ; registered first, so any later failure still closes Claude Code
@@ -175,8 +173,8 @@ CreateTrayMenu() {
     A_TrayMenu.Add("Corrections: all at once", (*) => ChooseCorrections("whole"))
     A_TrayMenu.Add("Corrections: word by word", (*) => ChooseCorrections("words"))
     A_TrayMenu.Add("Input console", (*) => ToggleInputConsole())   ; the live text window, for debugging
-    A_TrayMenu.Add("Autostart", (*) => ToggleAutostart())   ; shortcut in the Startup folder
     A_TrayMenu.Add()
+    A_TrayMenu.Add("Autostart", (*) => ToggleAutostart())   ; shortcut in the Startup folder
     A_TrayMenu.Add("Reload", (*) => Restart())   ; re-read this file, restart Claude Code
     A_TrayMenu.Add("Exit", (*) => ExitApp())
     MarkWindowMode()
@@ -259,7 +257,7 @@ MarkLiveTyping() {
         A_TrayMenu.Uncheck("Live typing")
 }
 
-; Applies from the next recording on.
+; Applies at once: switched off while recording, the words wait for the final text.
 ToggleLiveTyping() {
     global LiveTyping := LiveTyping ? 0 : 1
     IniWrite LiveTyping, StateIni, "settings", "liveTyping"
@@ -276,7 +274,7 @@ MarkCorrections() {
     }
 }
 
-; Applies at once, also in the middle of a recording.
+; Applies from the next recording on: a recording keeps its way from its first word.
 ChooseCorrections(way) {
     global Corrections := way
     IniWrite way, StateIni, "settings", "corrections"
@@ -504,7 +502,7 @@ ShowFailure(label) {
     banner.SetFont("s12 norm")
     banner.AddText("w300 y+2 Center cE0E0E0", label)
     banner.SetFont("s9")
-    banner.AddText("w300 y+8 Center cA0A0A0", "Ctrl+Space: dictate again.  Click: close.")
+    banner.AddText("w300 y+8 Center cA0A0A0", "Dictate again, or click to close.")
     banner.Show("Hide")
     ; Denser than the indicator: the banner lies over the text you work with, and
     ; on a white page the usual opacity turns black into grey and red into pink.
@@ -798,8 +796,9 @@ MarkMicOn() {
         return
     MicSeen := true
     MicOnTick := A_TickCount
+    ShowCountdown(RecLimitSec - (MicOnTick - RecStartTick) // 1000)
     session := ClaudeMicSession()
-    LogEvent("mic came on " (MicOnTick - RecStartTick) " ms after the Space" (session ? ": " session.mic : ""))
+    LogEvent("mic came on, REC shown " (MicOnTick - RecStartTick) " ms after the Space" (session ? ": " session.mic : ""))
 }
 
 ; Claude Code shows the words in its input box while you speak (dimmed until
@@ -1006,7 +1005,17 @@ RecTick() {
         FinishDictation()
         return
     }
-    ; green while recording, red for the last RecWarnSec seconds and past zero
+    ShowCountdown(left)
+}
+
+; "● REC" with the time left only once the microphone is on: what is said before that is
+; lost. Until then "… mic". Green while recording, red for the last RecWarnSec seconds and
+; past zero.
+ShowCountdown(left) {
+    if !MicSeen {
+        SetIndicator("… mic", "E0B050")
+        return
+    }
     a := Abs(left)
     SetIndicator("● REC " (left < 0 ? "-" : "") Format("{:02}", a // 60) ":" Format("{:02}", Mod(a, 60)), (left <= RecWarnSec) ? "FF4040" : "60C060")
 }
@@ -1015,16 +1024,18 @@ RecTick() {
 
 ; Starts Claude Code in a classic console (conhost) and remembers its window.
 ; Environment variables set here are inherited by the child process.
-; conhost accepts posted keys whether the window is visible, minimized or hidden;
-; Windows Terminal does not, which is why it is not used here.
+; conhost takes written keys whether the window is visible, minimized or hidden.
 StartClaudeWindow() {
     global DictHwnd, ClaudePid, ClaudeStartPath, ClaudeUpdated
     ; CLAUDE_CONFIG_DIR is set only for the Run below and put back right after:
     ; the launcher that switches profiles is started from this process and
-    ; would otherwise hand the old profile down to a "default" core.
+    ; would otherwise hand the old profile down to a "default" core. For "default" it is
+    ; removed: this script may have been started by a program that runs with a profile.
     inheritedConfigDir := EnvGet("CLAUDE_CONFIG_DIR")
     if (ConfigDir != "")
         EnvSet "CLAUDE_CONFIG_DIR", ConfigDir
+    else
+        EnvSet "CLAUDE_CONFIG_DIR"
     ; /voice needs a claude.ai login; make sure no API key overrides it,
     ; and that Claude Code is not switched to Bedrock, Vertex or Foundry,
     ; where /voice is not available.
@@ -1038,7 +1049,7 @@ StartClaudeWindow() {
     ; The debug log shows what happens inside Claude Code when a recording
     ; brings no text; a relative path is next to this script.
     debugArg := (ClaudeDebugFile != "") ? ' --debug-file "' ClaudeDebugFile '"' : ""
-    Run 'conhost.exe "' ClaudeExe '" --settings "' Settings '"' debugArg, A_ScriptDir, , &conhostPid
+    Run 'conhost.exe "' ClaudeExe '" --settings "' Settings '"' debugArg, A_ScriptDir, WindowMode = "hidden" ? "Hide" : "", &conhostPid
     if (inheritedConfigDir != "")
         EnvSet "CLAUDE_CONFIG_DIR", inheritedConfigDir
     else
@@ -1074,13 +1085,35 @@ StartClaudeWindow() {
 
     throttlingOff := DisablePowerThrottling(ClaudePid) && DisablePowerThrottling(conhostPid)
     Sleep 5000   ; let Claude Code draw its prompt
-    ApplyWindowMode(WindowMode)
-    EmptyClaudeInput()   ; erase what got typed into the console while it had the focus
-    ClaudeStartPath := ClaudeImagePath()   ; "" if Claude Code crashed on startup
+    if !ClaudeWindowAlive() {
+        LogEvent("Claude Code closed right after its start")
+        return false
+    }
+    if ClaudeNeedsYou() {
+        LogEvent("Claude Code asks about the login or about trust, its window is shown")
+        ApplyWindowMode("visible")
+    } else {
+        ApplyWindowMode(WindowMode)
+        EmptyClaudeInput()   ; erase what got typed into the console while it had the focus
+    }
+    ClaudeStartPath := ClaudeImagePath()
     ClaudeUpdated := false
     SetTimer CheckClaudeUpdate, 60000
     LogEvent("Claude Code started, console hwnd " DictHwnd ", pid " ClaudePid " (" ClaudeStartPath "), config " (ConfigDir != "" ? ConfigDir : "default") ", window " WindowMode ", power throttling " (throttlingOff ? "off" : "NOT turned off"))
     return true
+}
+
+; Whether Claude Code cannot record yet and waits for you: it is not logged in, or it asks
+; something first (the login, trust in the folder) and has no input box, which stands
+; between two lines of "─". The window is shown then, also if it is to be hidden.
+ClaudeNeedsYou() {
+    borders := 0
+    for line in ReadClaudeConsole(300, true) {
+        if InStr(line, "Not logged in")
+            return true
+        borders += SubStr(line, 1, 1) = "─"
+    }
+    return borders < 2
 }
 
 ; Windows slows down background processes to save power (power throttling,
@@ -1111,22 +1144,24 @@ ChildPid(parentPid, name) {
 }
 
 ClaudeWindowAlive() {
-    return DictHwnd && WinExist("ahk_id " DictHwnd)
+    return DictHwnd && WinExist("ahk_id " DictHwnd " ahk_pid " ClaudePid)
 }
 
 CloseClaudeWindow(*) {
-    if ClaudeWindowAlive() {
-        WinShow "ahk_id " DictHwnd
-        WinClose "ahk_id " DictHwnd
-    }
+    try WinClose "ahk_id " DictHwnd         ; try: it can be gone already
 }
 
-; Posts keys into the Claude Code console without touching the focus.
-SendToClaude(keys) {
+; A key for Claude Code, written straight into its console; the focus stays. Not with
+; ControlSend: it lets go of the Ctrl you are holding for Ctrl+Space and presses it
+; again, and a translator that opens on a double Ctrl does so.
+SendToClaude(key) {
+    static keys := Map("{Space}", [0x20, 0x39, 0x20], "{Enter}", [0x0D, 0x1C, 0x0D], "{Escape}", [0x1B, 0x01, 0x1B])
     if !ClaudeWindowAlive()
         return false
-    ControlSend keys, , "ahk_id " DictHwnd
-    return true
+    if WriteConsoleKey(keys[key]*)
+        return true
+    LogEvent("could not write " key " into the Claude Code console")
+    return false
 }
 
 ; ---- event log ----------------------------------------------------
@@ -1147,6 +1182,23 @@ ShowErrorOnce(e, mode) {
     shown[key] := true
     LogEvent("script error, line " key)
     return 0
+}
+
+; At the start only the last megabyte of the log stays, from the beginning of a line.
+TrimLog() {
+    static Size := 1024 * 1024
+    if (!FileExist(LogFile) || FileGetSize(LogFile) <= Size)
+        return
+    try {
+        log := FileOpen(LogFile, "r", "UTF-8")
+        log.Seek(-Size, 2)
+        log.ReadLine()          ; the rest of a line, perhaps from the middle of a letter
+        last := log.Read()
+        log.Close()
+        log := FileOpen(LogFile, "w", "UTF-8-RAW")
+        log.Write(last)
+        log.Close()
+    }
 }
 
 ; Same file the hook writes to; script lines are tagged [ahk].
@@ -1181,7 +1233,7 @@ ToggleDictation() {
         spaceMs := A_TickCount - pressTick
         Recording := true
         StartRecClock()
-        LogEvent("recording started, target window " TargetHwnd " (" TargetTitle() "); hotkey seen " sinceKey " ms after the last key event, Space sent after " spaceMs " ms, REC shown after " (A_TickCount - pressTick) " ms")
+        LogEvent("recording started, target window " TargetHwnd " (" TargetTitle() "); hotkey seen " sinceKey " ms after the last key event, Space sent after " spaceMs " ms")
     } else {
         LogEvent("stop requested by hotkey")
         FinishDictation()
@@ -1270,48 +1322,66 @@ TypeLive(text) {
 ; Makes our words in the field the given text. False and why not, if it cannot be
 ; done now; the next reading tries again.
 PutWords(text, &obstacle) {
+    global OurField
+    try
+        done := ReadAndWrite(text, &obstacle)
+    catch as e
+        done := false, obstacle := "the field has changed meanwhile: " e.Message
+    if (!done && OurField && OurField.part = "")
+        OurField := 0          ; nothing is in the field yet: it is chosen anew
+    return done
+}
+
+ReadAndWrite(text, &obstacle) {
     global OurField, LiveTyped, TargetHwnd
     if !(now := ReadField(&obstacle))
         return false
     if !OurField {
         ; What a browser tells can be a moment old; a command makes it tell the present
         ; state, here "the focus to where it is".
-        ; Before that it goes to the page: so what you typed last stays a Ctrl+Z step of its own.
-        if (now.isBrowser && (page := PageOf(now.element)))
-            FocusInPage(page)
-        FocusInPage(now.element)
-        Sleep 30
-        if !(now := ReadField(&obstacle))
-            return false
+        ; What you typed last stays a Ctrl+Z step of its own: in an editor the focus goes to
+        ; the page before that. A plain field can close without the focus (renaming in
+        ; place), so there only the cursor moves.
+        if now.isBrowser {
+            if (now.lines.Length && (page := PageOf(now.element)))
+                FocusInPage(page)
+            FocusInPage(now.element)
+            Sleep 30
+            if !(now := ReadField(&obstacle))
+                return false
+        }
         CursorPlace(now, &from, &to)
+        if (now.isBrowser && !now.lines.Length && from = to)
+            MoveCursorAndBack(now, now.text, from)
         ; part: our words with the user's changes in them; spoken: the same as it was
         ; when the field had all of LiveTyped (a correction can stop halfway).
-        OurField := {before: SubStr(now.text, 1, from), part: "", after: SubStr(now.text, to + 1), spoken: "", old: now.text, written: now.text, odd: "", exact: now.exact, typed: Corrections = "words", retold: false}
+        ; replaced: what was selected there, the first word takes its place; Escape puts it back.
+        OurField := {before: SubStr(now.text, 1, from), replaced: SubStr(now.text, from + 1, to - from), part: "", after: SubStr(now.text, to + 1), spoken: "", old: now.text, written: now.text, odd: "", exact: now.exact, typed: Corrections = "words", retold: false}
         TargetHwnd := WinExist("A")
     } else if !TakeUserChange(now, &obstacle)
         return false
+    else if (now.field && (selection := FieldSelection(now.field)) && RangeText(selection) != "") {
+        obstacle := "text is selected"          ; you are about to copy or replace it, and a typed letter would do so
+        return false
+    }
     part := WithUserChange(LiveTyped, OurField.spoken, text)
     stopped := OurField.spoken !== OurField.part
     if (part !== OurField.part || LiveTyped = "") {
-        if (A_TickCount - UserKeyTick < 400)
+        ; The first word waits longer: the recording may have been started before the line was
+        ; finished, and a letter typed after the word would stand behind it.
+        if (A_TickCount - UserKeyTick < (Recording && OurField.part = "" ? 1000 : 400))
             obstacle := "you are typing"
         else if (now.exact && !OurField.typed && !IsPresent(now))
             obstacle := "the field has just changed"
         else {
             TargetHwnd := WinExist("A")
-            try {
-                if (!OurField.typed && now.exact)
-                    WriteWhole(now, part)
-                if (OurField.typed || !now.exact)
-                    WriteTyped(now, part, &obstacle)
-            } catch as e
-                obstacle := "the field has changed while it was written: " e.Message
+            if (!OurField.typed && now.exact)
+                WriteWhole(now, part)
+            if (OurField.typed || !now.exact)
+                WriteTyped(now, part, &obstacle)
         }
-        if (obstacle != "") {
-            if (OurField.part = "")
-                OurField := 0          ; nothing is in the field yet: it is chosen anew
+        if (obstacle != "")
             return false
-        }
         LogWay(OurField.typed ? "typed: chosen in the menu, or the field did not take the whole text" : now.exact ? "whole text at once" : "typed: " now.why)
     }
     if stopped          ; a correction had been stopped halfway
@@ -1340,9 +1410,11 @@ TakeUserChange(now, &obstacle) {
     ; taken as added right after our words.
     while (!change.len && change.start > end && SubStr(change.text, -1) == SubStr(OurField.written, change.start, 1))
         change.text := SubStr(change.text, -1) SubStr(change.text, 1, -1), change.start--
-    if (text == OurField.old || lost * 2 > end - start) {
-        if (text == OurField.old && now.isBrowser)      ; perhaps told late: a command makes the browser tell the present state
-            FocusInPage(now.element)
+    if (text == OurField.old && now.isBrowser) {        ; perhaps told late: a command makes the browser tell the present state
+        FocusInPage(now.element)
+        Sleep 30
+    }
+    if (lost * 2 > end - start) {
         obstacle := "the words typed before are not in the field"
         return false
     }
@@ -1376,6 +1448,7 @@ PartPlace(text) {
 Letters(text) {
     return StrReplace(text, "`n")
 }
+
 ; The new words with the user's own change in them: part is the old words as they
 ; are in the field now. The change stays between the same words.
 WithUserChange(old, part, new) {
@@ -1509,7 +1582,7 @@ WriteTyped(now, part, &obstacle) {
         OurField.part := part, OurField.old := now.text, OurField.written := OurField.before part OurField.after, OurField.retold := true
         return
     }
-    changes := TextChanges(OurField.part, part)
+    changes := ChangesToType(OurField.part, part)
     Loop changes.Length {
         change := changes[changes.Length - A_Index + 1]
         if (change.len = 0 && change.pos = 1 && OurField.part != "")   ; a new first word: together with the letter after it,
@@ -1522,8 +1595,6 @@ WriteTyped(now, part, &obstacle) {
             if (!range || !SelectInField(now.field, EndOf(now.field, range)))
                 obstacle := "the cursor cannot be put to the words"
         }
-        if (WinExist("A") != TargetHwnd)
-            obstacle := "another window is active"
         if (obstacle != "")
             return
         ReplaceBeforeCursor(SubStr(OurField.part, change.pos, change.len), change.text)
@@ -1593,12 +1664,26 @@ PutCursor(now, text, cursor) {
         Sleep 10
     }
 }
+
+; Puts the cursor one sign before the place in the text and then there: a field ends its
+; Ctrl+Z step when the cursor moves. Not at the start of a line: a browser does not tell
+; an empty line for certain, and the cursor could come back to the next one.
+MoveCursorAndBack(now, text, place) {
+    if (place = 0 || SubStr(text, place, 1) = "`n")
+        return
+    sign := RegExMatch(SubStr(text, 1, place), "s)\X\z")
+    PutCursor(now, text, sign - 1)
+    PutCursor(now, text, place)
+}
+
 ; LegacyIAccessible.Select(SELFLAG_TAKEFOCUS): the focus moves inside the page only, the
-; window does not come to the front.
+; window does not come to the front. try: the element can be gone, the next reading tells.
 FocusInPage(element) {
-    pattern := ComValue(13, 0)
-    ComCall(16, element, "int", 10018, "ptr*", pattern)         ; GetCurrentPattern(LegacyIAccessiblePattern)
-    ComCall(3, pattern, "int", 1)
+    try {
+        pattern := ComValue(13, 0)
+        ComCall(16, element, "int", 10018, "ptr*", pattern)     ; GetCurrentPattern(LegacyIAccessiblePattern)
+        ComCall(3, pattern, "int", 1)
+    }
 }
 
 ; The page an element is on, 0 in a program without pages.
@@ -1622,6 +1707,8 @@ PageOf(element) {
 ; answered before the next: Chromium looks for further messages while it erases a
 ; letter, and would put the new letters in before the rest is erased.
 ReplaceBeforeCursor(erased, text) {
+    if (WinExist("A") != TargetHwnd)
+        throw Error("another window is active")
     window := FocusedWindow()
     Loop StrLen(erased) {
         if (Ord(SubStr(erased, A_Index, 1)) >> 10 = 0x37)       ; the second half of an emoji: erased together with the first
@@ -1639,7 +1726,7 @@ ReplaceBeforeCursor(erased, text) {
 TellWindow(window, message, letter, details) {
     WaitModifiersReleased()
     if !DllCall("SendMessageTimeoutW", "ptr", window, "uint", message, "ptr", letter, "ptr", details, "uint", 2, "uint", 5000, "ptr*", &answer := 0)
-        throw Error("the window does not answer")
+        throw Error(A_LastError = 5 ? "the program runs as administrator" : "the window does not answer")
 }
 
 ; The window with the cursor: the control in Windows programs, the main window in
@@ -1647,7 +1734,7 @@ TellWindow(window, message, letter, details) {
 FocusedWindow() {
     info := Buffer(72, 0), NumPut("uint", 72, info)
     DllCall("GetGUIThreadInfo", "uint", DllCall("GetWindowThreadProcessId", "ptr", WinExist("A"), "ptr", 0, "uint"), "ptr", info)
-    return NumGet(info, 16, "ptr")
+    return NumGet(info, 16, "ptr") || WinExist("A")         ; a classic console does not tell it
 }
 
 ; Whether you hold a modifier key, as you do for Ctrl+Space. Nothing is typed then:
@@ -1687,6 +1774,26 @@ OnUserKey(wParam, lParam, *) {
         UserKeyTick := A_TickCount
 }
 
+; The same as TextChanges, but your own line breaks and emoji among the words are never
+; erased and typed again: a browser drops a typed line break, and one Backspace takes a
+; whole flag. Dictation has none of them, so they are the same in both texts, and only
+; what is between them is compared.
+ChangesToType(old, new) {
+    static Yours := "[\n\x{200D}\x{FE0F}\x{10000}-\x{10FFFF}]+"
+    changes := [], from := 1, newFrom := 1
+    Loop {
+        at := RegExMatch(old, Yours, &gap, from), newAt := RegExMatch(new, Yours, &newGap, newFrom)
+        same := at && newAt && gap[] == newGap[]
+        for change in TextChanges(SubStr(old, from, same ? at - from : unset), SubStr(new, newFrom, same ? newAt - newFrom : unset)) {
+            change.pos += from - 1
+            changes.Push(change)
+        }
+        if !same
+            return changes
+        from := at + gap.Len, newFrom := newAt + newGap.Len
+    }
+}
+
 ; What to change in the old text to get the new one: a list of {pos, len, text}.
 ; The texts are compared word by word; after a difference, the nearest place
 ; where three words in a row (or all up to the end) are the same again counts as
@@ -1711,7 +1818,9 @@ TextChanges(old, new) {
                 }
             }
         }
-        if (skipA > 1 && skipB > 1)         ; several words in a row: one by one, so that little is erased at a time
+        ; Several words in a row: one by one, so that little is erased at a time, and a new
+        ; word after a corrected one is a change of its own (see MovedPlace).
+        if (skipA && skipB)
             skipA := 1, skipB := 1
         oldPart := JoinWords(a, i, skipA), newPart := JoinWords(b, j, skipB)
         ; Whole words are added or removed together with a space next to them.
@@ -1766,26 +1875,28 @@ SamePrefix(a, b) {
 
 ; Puts the final text in; false if the field with our words does not have the
 ; cursor. Then it stays in Claude Code, and it goes in as soon as you are back
-; there. In a program whose field cannot be read it is pasted where the cursor is, in
+; there. In a program whose field cannot be read it goes to where the cursor is, in
 ; the window of the start.
 InsertFinal(text) {
     global PendingText
     WaitModifiersReleased()
-    if (LiveTyped = "" && WinExist("A") != TargetHwnd)
-        return false
     wasCritical := A_IsCritical
     Critical
-    start := A_TickCount        ; the program can tell the last words a moment later
-    while (!(done := PutWords(text, &obstacle)) && A_TickCount - start < 1000 && (LiveTyped != "" || ReadField(&unread)))
+    start := A_TickCount, done := false        ; the program can tell the last words a moment later
+    Loop {
+        away := LiveTyped = "" && WinExist("A") != TargetHwnd
+        if (away || (done := PutWords(text, &obstacle)))
+            break
         Sleep 20
+    } until (A_TickCount - start > 1000 && obstacle != "you are typing" || LiveTyped = "" && !ReadField(&unread))
     Critical wasCritical
     if done
         return true
+    if away
+        return false
     LogEvent("the final text cannot go into the field: " obstacle)
-    if (LiveTyped = "") {
-        PasteText(text)
-        return true
-    }
+    if (LiveTyped = "")
+        return PasteText(text)
     PendingText := text
     SetTimer FinishPending, 200
     return false
@@ -1806,8 +1917,9 @@ FinishPending() {
     SetTimer FinishPending, 0
 }
 
-; For the log: whether the field now holds exactly the text the hook captured.
-; Its line "captured N chars" and this one must tell the same number.
+; For the log: whether the field now holds the text that was put in, line breaks not
+; counted. N is the length of the final text, the same as in the line of the hook
+; "captured N chars".
 FieldCheck(text) {
     if !OurField
         return "the field cannot be read"
@@ -1818,13 +1930,22 @@ FieldCheck(text) {
     return (same ? "exact, " : "DIFFERENT, ") StrLen(text) " chars" (own || OurField.part !== text ? " and your own changes" : "")
 }
 
-; Escape: our words are taken out, the user's own letters stay.
+; Escape: our words are taken out, the user's own letters stay, and what was selected
+; before the first word comes back.
 EraseTyped() {
     global LiveTyped
     if !OurField
         return
+    replaced := OurField.replaced
+    ; First the cursor moves: so taking the words out is a step apart from the last words
+    ; coming in, and one Ctrl+Z brings all back, with the cursor at the end.
     start := A_TickCount
-    while (!PutWords("", &obstacle) && A_TickCount - start < 1000)
+    while (!((now := ReadField(&obstacle)) && now.text == OurField.written) && A_TickCount - start < 300)
+        Sleep 10        ; the program tells the last words a moment later
+    if (now && now.text == OurField.written)
+        MoveCursorAndBack(now, OurField.written, StrLen(OurField.before OurField.part))
+    start := A_TickCount
+    while (!PutWords(replaced, &obstacle) && (A_TickCount - start < 1000 || obstacle = "you are typing"))
         Sleep 20
     LiveTyped := ""
 }
@@ -1847,8 +1968,8 @@ ReadField(&obstacle) {
     obstacle := ""
     now := {text: "", exact: true, why: "", field: 0, lines: [], isBrowser: false, isCodeMirror: false}
     try {
-        now.element := FocusedElement(true)
-        ComCall(53, now.element, "int*", &type := 0)            ; CachedControlType
+        now.element := FocusedElement()
+        ComCall(21, now.element, "int*", &type := 0)            ; CurrentControlType
         value := ComValue(13, 0), field := ComValue(13, 0)
         ComCall(16, now.element, "int", 10002, "ptr*", value)   ; GetCurrentPattern(ValuePattern)
         ComCall(16, now.element, "int", 10014, "ptr*", field)   ; GetCurrentPattern(TextPattern)
@@ -1862,6 +1983,7 @@ ReadField(&obstacle) {
             return 0
         }
         now.field := field.Ptr ? field : 0
+        now.element := WithContents(now.element)                ; only of a field: a whole page would take long
         now.isBrowser := CachedText(now.element, 30024) = "Chrome"      ; FrameworkId, also of Electron programs
         if now.isBrowser                                        ; in other programs these are scroll bars
             now.lines := CachedChildren(now.element)
@@ -1896,9 +2018,11 @@ ReadField(&obstacle) {
 ; would be lost; several paragraphs would become one with line breaks.
 PlainLines(now) {
     ComCall(53, now.lines[1], "int*", &type := 0)
-    isParagraph := type != 50020                                ; Text
+    isParagraph := type = 50026                                 ; Group
     parts := isParagraph ? CachedChildren(now.lines[1]) : now.lines
-    if (isParagraph && now.lines.Length > 1)
+    if !isParagraph
+        now.why := "a plain field, its Ctrl+Z would be lost"
+    else if (now.lines.Length > 1)
         now.why := "several paragraphs"
     text := ""
     for part in parts {
@@ -1911,6 +2035,7 @@ PlainLines(now) {
         now.why := "more than plain text in the field"
     return text = "`n" ? "" : text                              ; an empty paragraph has a line break in it
 }
+
 ; Whether all the text looks the same: font, size, weight, italic, underline, strikethrough.
 IsUniform(field) {
     whole := ComValue(13, 0)
@@ -1941,9 +2066,10 @@ EditorText(now) {
             text .= piece.text
     }
     if InStr(text, Chr(1))
-        now.why := "a link chip that does not tell its address"
+        now.why := "a chip that does not tell the text behind it"
     return text
 }
+
 ; The pieces of a line: what is shown and the text behind it.
 LinePieces(line) {
     pieces := []
@@ -1955,21 +2081,22 @@ LinePieces(line) {
         else {
             for label in CachedChildren(part)
                 shown .= CachedText(label, 30005)
-            pieces.Push({shown: shown, text: ChipText(shown, StrSplit(CachedText(part, 30013), "`n")[1])})
+            pieces.Push({shown: shown, text: ChipText(shown, StrSplit(CachedText(part, 30013) "`n", "`n")[1])})
         }
     }
     return pieces
 }
 
 ; The text behind a chip of OpenChamber, from its label and the tooltip, which has the
-; full name: @src/plan.md, $skill, #snippet, [picture.png], [name](C:/path). The tooltip
-; of other links does not tell the address: Chr(1).
+; full name: @src/plan.md, $skill, #snippet, [name.md](C:/path/name.md). An attached file
+; and a link to an issue or to a chat have the same in both. A picture is told by its
+; name: [image-1.png]. For the others the text is not known: Chr(1).
 ChipText(label, tip) {
-    if (SubStr(tip, 1, 1) = "@" && InStr(tip, label) || tip == "$" label || tip == "#" label)
-        return tip
     if (tip == label)
-        return "[" label "]"
-    if RegExMatch(tip, "^(/|[A-Za-z]:/)")
+        return RegExMatch(label, "i)^[^\[\]]+\.(png|jpe?g|gif|webp|bmp|svg|avif|heic|heif|tiff?)$") ? "[" label "]" : Chr(1)
+    if (RegExMatch(tip, "^@\S+$") && InStr(tip, label) || tip == "$" label || tip == "#" label)
+        return tip
+    if (RegExMatch(tip, "^(/|[A-Za-z]:/)") && SubStr(tip, -StrLen(label) - 1) == "/" label)
         return "[" label "](" (InStr(tip, " ") ? "<" tip ">" : tip) ")"
     return Chr(1)
 }
@@ -1989,7 +2116,9 @@ AllLinesDrawn(element, lines) {
             return false
         bottom := nextBottom
     }
-    if (Abs((firstTop - fieldTop) - (fieldBottom - bottom)) <= 3)
+    ; Less than a line above the first one: with the cursor in the middle of a long text as
+    ; much can be missing above as below.
+    if (firstTop - fieldTop < 15 && Abs((firstTop - fieldTop) - (fieldBottom - bottom)) <= 3)
         return true
     area := ComValue(13, 0), rect := Buffer(16)
     ComCall(3, RawWalker(), "ptr", element, "ptr*", area)       ; GetParentElement
@@ -2035,6 +2164,7 @@ LettersBefore(now, range, whichEnd) {
     }
     return StrLen(now.text)
 }
+
 ; Whether the element is the line or a part of it.
 IsInside(element, line) {
     Loop 5 {
@@ -2050,15 +2180,18 @@ IsInside(element, line) {
     return false
 }
 
-; The element with the cursor; withContents: together with everything in it, read
-; in one go (names, types, classes, places).
-FocusedElement(withContents := false) {
+; The element with the cursor.
+FocusedElement() {
     element := ComValue(13, 0)
-    if withContents
-        ComCall(12, Automation(), "ptr", ContentsRequest(), "ptr*", element)    ; GetFocusedElementBuildCache
-    else
-        ComCall(8, Automation(), "ptr*", element)               ; GetFocusedElement
+    ComCall(8, Automation(), "ptr*", element)                   ; GetFocusedElement
     return element
+}
+
+; The element together with everything in it, read in one go (names, types, classes, places).
+WithContents(element) {
+    full := ComValue(13, 0)
+    ComCall(9, element, "ptr", ContentsRequest(), "ptr*", full) ; BuildUpdatedCache
+    return full
 }
 
 ; UI Automation. By default its commands to a field also move the focus there, and with
@@ -2151,10 +2284,14 @@ FitRange(field, range, before, text) {
         off := Min(off, 1)      ; too far: back letter by letter, so as not to jump over the place again
         ComCall(14, range, "int", 0, "int", 0, "int", -off, "ptr*", &moved := 0)    ; MoveEndpointByUnit(start, character)
     }
-    Loop 30 {
-        off := StrLen(RangeText(range)) - StrLen(text)
+    Loop 60 {
+        now := RangeText(range), off := StrLen(now) - StrLen(text)
         if !off
             break
+        if (off > 0)            ; back by signs: an emoji of several letters is one step
+            RegExReplace(SubStr(now, StrLen(text) + 1), "s)\X", , &off)
+        if (A_Index > 1)
+            off := Min(off, 1)
         ComCall(14, range, "int", 1, "int", 0, "int", -off, "ptr*", &moved := 0)    ; and the end
     }
     return RangeText(range) == text && PlaceText(TextBefore(field, range), atLineStart) == PlaceText(before, atLineStart) ? range : 0
@@ -2327,49 +2464,55 @@ DeliverText(text, errorLabel) {
         ShowFailure(errorLabel)
         return
     }
+    typedLive := StrLen(LiveTyped)
     if !InsertFinal(text) {
-        LogEvent("not inserted, the cursor is not in the field of this recording: the " StrLen(text) " chars stay in Claude Code")
+        LogEvent("not inserted: the " StrLen(text) " chars are in the Claude Code window")
         SetIndicator("in Claude", "E0B050", 4000)
         return
     }
     try title := WinGetTitle("A")
     catch
         title := "?"
-    LogEvent("inserted " StrLen(text) " chars, typed live: " StrLen(LiveTyped) ", field check: " FieldCheck(text) ", now in " title)
+    LogEvent("inserted " StrLen(text) " chars, typed live: " typedLive ", field check: " FieldCheck(text) ", now in " title)
     SetIndicator("✓ pasted", "60C060", 1500)
 }
 
-; Ctrl+U (delete to line start) as a key-down and key-up record in the input
-; buffer of the Claude Code console. Not posted with ControlSend: to a console
-; without the focus the Ctrl is lost and a plain "u" arrives. Not Backspaces:
-; the console takes about 150 keys a second, so a long dictation would take
-; seconds to erase. The script has no console of its own, so it attaches to
-; that one for the call and detaches again. count presses go in one write.
+; Ctrl+U: erases to the start of the line. Not Backspaces: the console takes about 150
+; keys a second, so a long dictation would take seconds to erase.
 WriteCtrlU(count := 1) {
-    if !ClaudePid || !DllCall("AttachConsole", "uint", ClaudePid)
-        return false
-    input := DllCall("CreateFileW", "str", "CONIN$", "uint", 0xC0000000, "uint", 3, "ptr", 0, "uint", 3, "uint", 0, "ptr", 0, "ptr")
-    if (input = -1) {   ; INVALID_HANDLE_VALUE
+    return WriteConsoleKey(0x55, 0x16, 0x15, 0x08, count)       ; U, LEFT_CTRL_PRESSED
+}
+
+; A key as a key-down and key-up record in the input buffer of the Claude Code
+; console: its virtual code, scan code, character and state of the modifiers. The
+; script has no console of its own, so it attaches to that one for the call and
+; detaches again. count presses go in one write.
+WriteConsoleKey(key, scanCode, character, modifiers := 0, count := 1) {
+    ; A hotkey meanwhile could attach, too, and one of the two would fail.
+    wasCritical := A_IsCritical
+    Critical
+    ok := false, written := 0
+    if (ClaudePid && DllCall("AttachConsole", "uint", ClaudePid)) {
+        input := DllCall("CreateFileW", "str", "CONIN$", "uint", 0xC0000000, "uint", 3, "ptr", 0, "uint", 3, "uint", 0, "ptr", 0, "ptr")
+        if (input != -1) {      ; INVALID_HANDLE_VALUE
+            ; Per press two INPUT_RECORDs of 20 bytes: EventType KEY_EVENT, then KEY_EVENT_RECORD.
+            records := Buffer(40 * count, 0)
+            Loop count * 2 {
+                offset := (A_Index - 1) * 20
+                NumPut("ushort", 1, records, offset)                    ; EventType = KEY_EVENT
+                NumPut("int", Mod(A_Index, 2), records, offset + 4)     ; bKeyDown: down, up, down, up, ...
+                NumPut("ushort", 1, records, offset + 8)                ; wRepeatCount
+                NumPut("ushort", key, records, offset + 10)             ; wVirtualKeyCode
+                NumPut("ushort", scanCode, records, offset + 12)        ; wVirtualScanCode
+                NumPut("ushort", character, records, offset + 14)       ; UnicodeChar
+                NumPut("uint", modifiers, records, offset + 16)         ; dwControlKeyState
+            }
+            ok := DllCall("WriteConsoleInputW", "ptr", input, "ptr", records, "uint", count * 2, "uint*", &written)
+            DllCall("CloseHandle", "ptr", input)
+        }
         DllCall("FreeConsole")
-        return false
     }
-    ; Per press two INPUT_RECORDs of 20 bytes: EventType KEY_EVENT, then KEY_EVENT_RECORD.
-    records := Buffer(40 * count, 0)
-    Loop count * 2 {
-        keyDown := Mod(A_Index, 2)          ; down, up, down, up, ...
-        offset := (A_Index - 1) * 20
-        NumPut("ushort", 1, records, offset)              ; EventType = KEY_EVENT
-        NumPut("int", keyDown, records, offset + 4)       ; bKeyDown
-        NumPut("ushort", 1, records, offset + 8)          ; wRepeatCount
-        NumPut("ushort", 0x55, records, offset + 10)      ; wVirtualKeyCode = U
-        NumPut("ushort", 0x16, records, offset + 12)      ; wVirtualScanCode of U
-        NumPut("ushort", 0x15, records, offset + 14)      ; UnicodeChar: Ctrl+U
-        NumPut("uint", 0x08, records, offset + 16)        ; dwControlKeyState = LEFT_CTRL_PRESSED
-    }
-    written := 0
-    ok := DllCall("WriteConsoleInputW", "ptr", input, "ptr", records, "uint", count * 2, "uint*", &written)
-    DllCall("CloseHandle", "ptr", input)
-    DllCall("FreeConsole")
+    Critical wasCritical
     return ok && written = count * 2
 }
 
@@ -2485,14 +2628,19 @@ LogMicDiagnostics() {
 
 ; Escape inside Claude Code aborts the recording: nothing is submitted,
 ; the hook does not run. Verified by hand on 2.1.257.
+; Busy as in FinishDictation: taking the words out can last a second.
 CancelDictation() {
-    global Recording
+    global Recording, Busy
     Recording := false
-    StopRecClock()
-    SendToClaude("{Escape}")
-    EraseTyped()
-    LogEvent("cancelled by Escape")
-    SetIndicator("✕ ESC", "E0A040", 1500)
+    Busy := true
+    try {
+        StopRecClock()
+        SendToClaude("{Escape}")
+        EraseTyped()
+        LogEvent("cancelled by Escape")
+        SetIndicator("✕ ESC", "E0A040", 1500)
+    } finally
+        Busy := false
 }
 
 WaitForText(timeoutMs) {
@@ -2509,14 +2657,42 @@ WaitForText(timeoutMs) {
     return ""
 }
 
+; Puts the text in where the cursor is, in a program that does not tell its field: a
+; terminal first of all. The letters go to the window with the cursor, in Windows
+; Terminal that is the open tab. Each is let go of, too: a console takes two equal ones
+; for one held down, and PowerShell makes three of them. A line break would run the
+; command, so it becomes a space. False if the text did not go in. The clipboard is never
+; touched: you may have something of your own there.
 PasteText(text) {
-    saved := ClipboardAll()
     try {
-        A_Clipboard := text
-        if !ClipWait(1)
-            return
-        Send "^v"
-        Sleep 500
-    } finally
-        A_Clipboard := saved   ; restore whatever the user had in the clipboard, on every path
+        if !TakesLetters()
+            throw Error("the cursor is not in a text")
+        window := FocusedWindow()
+        Loop Parse RegExReplace(text, "[\x00-\x1F\x7F]+", " ") {
+            TellWindow(window, 0x102, Ord(A_LoopField), 1)              ; WM_CHAR
+            if (Ord(A_LoopField) >> 10 != 0x36)                         ; not between the two halves of an emoji
+                TellWindow(window, 0x101, 0xE7, 0xC0010001)             ; WM_KEYUP, VK_PACKET
+        }
+        return true
+    } catch as e {
+        LogEvent("the text did not go in: " e.Message)
+        return false
+    }
+}
+
+; Whether letters are taken as text where the cursor is: in a field that is not
+; read-only, in a terminal (a Text, or a Document without a value) and in a window that
+; tells nothing of what is in it. A page, a button or a list of files would take them
+; for shortcuts.
+TakesLetters() {
+    try {
+        element := FocusedElement(), value := ComValue(13, 0), readOnly := 0
+        ComCall(21, element, "int*", &type := 0)                ; CurrentControlType
+        ComCall(16, element, "int", 10002, "ptr*", value)       ; GetCurrentPattern(ValuePattern)
+        if value.Ptr
+            ComCall(5, value, "int*", &readOnly)                ; CurrentIsReadOnly
+        isField := type = 50004 || type = 50030                 ; Edit, Document
+        return isField && !readOnly || type = 50032 || type = 50033 || type = 50020     ; Window, Pane, Text
+    }
+    return true
 }

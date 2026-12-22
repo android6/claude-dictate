@@ -1,4 +1,4 @@
-#Requires AutoHotkey v2.0
+#Requires AutoHotkey v2.0 64-bit
 #SingleInstance Off
 
 ; ------------------------------------------------------------------
@@ -8,7 +8,7 @@
 ; .credentials.json. "default" means Claude Code's own ~\.claude.
 ;
 ;   first run  -> dictate.ini is created from dictate.example.ini and a folder
-;                 dialog asks for the profile to dictate with (Cancel = default);
+;                 dialog asks for the profile to dictate with (Cancel = do not start);
 ;                 its parent folder is remembered as [profiles] dir, so sibling
 ;                 profiles show up in the core's tray menu
 ;   argument   -> a config dir or "default" (the tray menu uses this to switch
@@ -40,7 +40,9 @@ if FirstRun {
         MsgBox "This is not a Claude profile folder (no .credentials.json):`n" chosen "`n`nRun dictate-start.ahk again and pick a profile folder.", "claude-dictate", "Iconx"
         ExitApp
     }
-    FileCopy A_ScriptDir "\dictate.example.ini", Ini
+    ; UTF-16: in any other file IniWrite saves a folder name in the letters of the
+    ; system's own language only.
+    FileAppend FileRead(A_ScriptDir "\dictate.example.ini"), Ini, "UTF-16"
     if (chosen = defaultDir)
         StartCore("default")
     SplitPath chosen, , &parent

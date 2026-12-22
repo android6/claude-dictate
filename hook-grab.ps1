@@ -7,7 +7,11 @@
 # instead of starting a recording; after "continue": false the input stays
 # empty. The prompt stays in the session's conversation instead, which is
 # never sent to the model.
-# The clipboard is NOT touched here; dictate-core.ahk handles pasting.
+# dictate-core.ahk puts the text into the field.
+
+# An error ends the hook with code 1, and Claude Code blocks the prompt ("onFailure"):
+# "captured" is said only when the text has been handed over.
+$ErrorActionPreference = 'Stop'
 
 [Console]::InputEncoding = [Text.Encoding]::UTF8
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
@@ -19,7 +23,7 @@ $tmpFile   = Join-Path $PSScriptRoot 'dictate-out.tmp'
 
 function Write-Log([string]$msg) {
     $line = "{0:yyyy-MM-dd HH:mm:ss} {1}`r`n" -f (Get-Date), $msg
-    [IO.File]::AppendAllText($logFile, $line, $utf8NoBom)
+    try { [IO.File]::AppendAllText($logFile, $line, $utf8NoBom) } catch { }   # the script may be writing to it
 }
 
 $raw = [Console]::In.ReadToEnd()

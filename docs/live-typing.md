@@ -45,7 +45,8 @@ all its text is replaced, so it gets only the words.
 The editor of a web page also gets only the words if something would be lost otherwise:
 
 - bold, a link, code, a list, a quotation or several paragraphs;
-- a picture, or an OpenChamber chip that shows a title instead of an address;
+- a picture, or an OpenChamber chip that does not tell the text behind it: a link to a chat or an issue,
+  an attached file (an attached picture does not stand in the way);
 - a very long text in OpenChamber: its editor tells only the visible part;
 - the editor did not take the text (Lexical). Checked once per recording, at the first words.
 
@@ -67,8 +68,8 @@ Checked on a bench on a hidden desktop, OpenChamber also by real dictation, Tele
 |---|---|
 | Cursor and scrolling stay | for the command the focus goes from the field to the page and comes back at once, all within one picture: without the focus the editor does not ask where the cursor is and keeps it itself |
 | Empty lines | in CodeMirror the text is read line by line: the text of the field as a whole loses them |
-| Chips of files and commands | the full name comes from the tooltip: `@src/plan.md`, `$skill`, `#snippet`, `[file.png]`, `[name](C:/path)` |
-| The user is typing | the words wait for a pause of 0.4 s, else a letter not shown yet would be lost |
+| Chips of files and commands | the full name comes from the tooltip: `@src/plan.md`, `$skill`, `#snippet`, `[name.md](C:/path/name.md)`; an attached picture is told by its file name: `[image-1.png]` |
+| The user is typing | the words wait for a pause of 0.4 s, else a letter not shown yet would be lost; the first word waits for a second, so as not to land in the middle of an unfinished line |
 | The browser told an old text | before writing, a harmless command makes it tell the present one (`IsPresent`) |
 
 ## Writing the words
@@ -91,7 +92,11 @@ and Latin letters, and Backspace erases a word. These keys themselves do not cou
 The small window with the live text comes up only if the reason to wait lasts: not while the user is
 typing, and not for a single reading.
 
-A program without a readable field gets the whole text at the end, pasted with Ctrl+V.
+A program without a readable field gets the whole text at the end (`PasteText`), as letters, too: a
+classic console, Windows Terminal (the open tab), mintty. A line break becomes a space, else a terminal
+would run the command. If the cursor is not in a text (a page, a button, a list of files) or the
+program runs as administrator, nothing is typed: the text is in the Claude Code window and the indicator says
+`in Claude`. The clipboard is never touched.
 
 ## Special cases
 
@@ -99,10 +104,18 @@ A program without a readable field gets the whole text at the end, pasted with C
 |---|---|
 | The message was sent in the middle of a recording | our words are not in the field: waits, puts nothing in until the next recording |
 | Another chat is open | the same: waits, writes nothing there |
-| The recording was ended in another window or chat | adds the end when the cursor is back in the field with our words; a new recording cancels that |
-| The program did not take what was written | tries again at the next reading; never inserts the whole text a second time |
+| The recording was ended in another window or chat | adds the end when the cursor is back in the field with our words; a new recording cancels that. If no words were in a field yet, there is nowhere to put it: the text stays in the Claude Code window |
+| Text is selected in the field | waits until nothing is selected: a typed letter would replace all of it |
+| Text was selected at the start | the first word takes its place, Escape puts it back |
+| The user put a line break or an emoji between our words | it is never erased and typed again: a browser drops a typed line break, and one Backspace takes a whole flag |
+| Escape | the cursor goes one sign back and returns, then the dictated words are taken out: two steps for the editor, so one Ctrl+Z brings all back with the last words, the cursor at the end. Checked in CodeMirror and a plain browser field; ProseMirror and Quill still join the steps by time |
+| Two changes of the user in one phrase | all between them counts as theirs, too: it is not corrected, Escape leaves it |
+| A field that closes without the focus (renaming in place) | in a plain field the focus does not leave; a move of the cursor makes the Ctrl+Z step there |
+| The writing failed (another window, no answer from the field) | tries again at the next reading |
+| It was written, but the words are not seen in the field | waits for them; never puts them in a second time, the text is in the Claude Code window |
 
 ## Check
 
-After the final text, `field check` in `dictate.log` tells whether the field holds as many
-characters as the hook wrote in its line `captured N chars`, and whether it is the same text.
+After the final text, `field check` in `dictate.log` tells whether the field holds the text that was
+put in; line breaks are not compared. The number is the length of the final text, the same as in the
+line of the hook `captured N chars`.

@@ -13,7 +13,7 @@ corrections are made in place. Press Ctrl+Space again and the final text is ther
 
 ## Requirements
 
-- Windows 10/11 and [AutoHotkey v2](https://www.autohotkey.com/).
+- Windows 10/11 and [AutoHotkey v2](https://www.autohotkey.com/), 64-bit.
 - [Claude Code](https://code.claude.com/) 2.1.295 or newer, signed in with a claude.ai account
   (Pro, Max, Team or Enterprise). Dictation does not work with an API key.
 - A microphone that desktop apps may use (Windows privacy settings).
@@ -36,12 +36,14 @@ Then choose `Claude window: hidden` in the menu so that the console is out of th
 | Ctrl+Space again | finish, the final text is in the field |
 | Escape while recording | cancel, the dictated words are taken out |
 
+- **Start speaking when `● REC` lights up.** Usually that is a fraction of a second; what is said earlier is lost.
 - **You can type meanwhile.** Your letters stay where they are, the next words come after them.
+- **You selected text in the field.** The words wait until nothing is selected.
 - **You went to another window or chat.** The words wait and go in when you are back in the field.
 - **You sent the message without finishing.** Nothing more goes in until the next recording.
 - **Ctrl+Z** takes the dictation back like ordinary typing.
 - Claude Code ends a recording by itself after a minute without words and after 10 minutes. The
-  text is inserted then, too.
+  text is inserted then, too. Before version 2.1.332: after 15 seconds and after 2 minutes.
 
 ## Where it works
 
@@ -59,11 +61,12 @@ indicator.
 |---|---|
 | `○ ready` | ready |
 | `↻ updated` | ready; Claude Code has a new version, press `Reload` in the menu when convenient |
+| `… mic` | the microphone is coming on, do not speak yet |
 | `● REC 09:53` | recording, time left |
 | `… process` | waiting for the final text |
 | `✓ pasted` | done |
 | `✕ ESC` | cancelled |
-| `in Claude` | the final text waits: put the cursor back into the field with the dictated words |
+| `in Claude` | the text did not go in. Put the cursor back into the field with the dictated words and it goes in by itself. If there were no words yet, copy it from the Claude Code window |
 | `No mic` | the recording did not start, try again |
 | `No sound` | no sound from the microphone, check it |
 | `No words` | not a word in 7 seconds: you were silent or recognition does not answer |
