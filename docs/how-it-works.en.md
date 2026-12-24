@@ -95,3 +95,13 @@ On every later start the launcher takes the first that applies:
     It does not matter which window is active. The same hook tells whether the user is typing
     (`A_TimeIdleKeyboard`). Not raw input: with that Windows does not call the hook while a window
     of the script itself is active, and after a click on the indicator no Escape was caught.
+12. Claude Code has no choice of a microphone, it takes the default one of Windows. `Mic:` in the
+    menu gives one program its own, like Settings > System > Sound > Volume mixer (`AssignMicrophone`).
+    Windows remembers it for `claude.exe`, also after a restart, and gives the default by itself
+    while the chosen one is not connected. `dictate.ini` holds the name, not the id: the id can change
+    after a driver update or in another USB port. So it is checked at the first recording after a
+    start of Claude Code and when devices are connected. Not before the first recording: Windows
+    refuses (`E_INVALIDARG`) for a program that has not used any sound yet; an earlier choice works
+    all the same. If the microphone is chosen in the menu before the first recording, the script
+    starts and cancels an empty one, half a second (`OpenMicrophoneOnce`). Microsoft does not describe the interface behind it
+    (`IAudioPolicyConfigFactory`); the numbers of its functions were compared with EarTrumpet.

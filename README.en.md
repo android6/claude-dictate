@@ -66,6 +66,7 @@ indicator.
 |---|---|
 | `○ ready` | ready |
 | `↻ updated` | ready; Claude Code has a new version, press `Reload` in the menu when convenient |
+| `○ default mic` | ready, but the chosen microphone is not connected: the default one of Windows records |
 | `… mic` | the microphone is coming on, do not speak yet |
 | `● REC 09:53` | recording, time left |
 | `… process` | waiting for the final text |
@@ -75,7 +76,7 @@ indicator.
 | `No login` | not logged in to Claude, dictation is off: type `/login` in the Claude Code window |
 | `No trust` | Claude Code asks about trust in the folder: choose Yes in its window |
 | `No mic` | the recording did not start, try again |
-| `No sound` | no sound from the microphone, check it |
+| `No sound` | no sound from the microphone: start again; if it comes back, check in the menu whether the right one is chosen |
 | `No words` | not a word in 7 seconds: you were silent or recognition does not answer |
 | `No speech`, `No text`, `No Claude` | an error, see `dictate.log` |
 
@@ -84,6 +85,9 @@ speaking for nothing; if Claude Code is not ready yet, it is `NO LOGIN` or `NO T
 
 ## Settings
 
+- **Microphone:** `Mic:` in the menu. Claude Code records from the default microphone of Windows,
+  which is not always the one you speak into. The choice is for Claude Code only, all its windows; the
+  other programs keep theirs. While the chosen one is not connected, the default is used.
 - The menu: profile, console window, `Live typing` (off = the text comes only at the end),
   `Corrections` (how OpenChamber is corrected: all at once or word by word), `Input console` (always
   show the window with the live text), autostart.

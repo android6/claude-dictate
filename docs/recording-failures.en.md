@@ -8,7 +8,7 @@ read or change the code; users need only [README.en.md](../README.en.md).
 | What broke | Microphone in Claude Code | What the script does |
 |---|---|---|
 | The recording did not start: the key press got lost or Claude Code hangs | not open | sends Space again after 2 seconds; if that does not help, `No mic` |
-| It is recording, but there is no sound at all, not even the noise of a quiet room (the level stays below `deadLevel`) | open | cancels the recording after 5 seconds, `No sound` |
+| It is recording, but there is no sound at all, not even the noise of a quiet room (the level stays below `deadLevel`) | open | cancels the recording after 3 seconds, `No sound` |
 | It is recording, but not one letter has appeared: recognition is not answering or you were silent | open | cancels the recording after 7 seconds, `No words` |
 
 With the first letter on screen these checks are over.

@@ -29,6 +29,7 @@ global ClaudeExe         := Cfg("claudeExe", "")            ; "" = look up claud
 global HotkeyToggle      := Cfg("hotkey", "^Space")         ; start / stop and paste
 global HotkeyCancel      := Cfg("cancelKey", "Escape")      ; abort, only until the text is in
 global WindowMode        := Cfg("windowMode", "minimized")   ; hidden | minimized | visible
+global Microphone        := Cfg("microphone", "")           ; its name in the Windows sound settings; "" = the Windows default
 global ClaudeDebugFile   := Cfg("claudeDebugFile", "")      ; "" = Claude Code writes no debug log
 global IndicatorXPercent := Cfg("indicatorXPercent", 90)
 global IndicatorYPercent := Cfg("indicatorYPercent", 90)
@@ -38,8 +39,8 @@ global RecLimitSec       := Cfg("recLimitSec", 600)
 global RecWarnSec        := Cfg("recWarnSec", 10)
 global RecForceStopAt    := Cfg("recForceStopAt", -15)
 global NoWordsErrorSec   := Cfg("noWordsErrorSec", 7)
-global NoSoundErrorSec   := Cfg("noSoundErrorSec", 5)
-global DeadLevel         := Cfg("deadLevel", 0.003)
+global NoSoundErrorSec   := Cfg("noSoundErrorSec", 3)
+global DeadLevel         := Cfg("deadLevel", 0.0005)
 global LiveTyping        := Cfg("liveTyping", 1)            ; 1 = type the words into the field while recording
 global Corrections       := Cfg("corrections", "whole")     ; whole = all at once | words = word by word
 global InputConsole      := Cfg("inputConsole", 0)          ; 1 = always show the live text window while recording
@@ -85,6 +86,7 @@ global BannerTitle   := 0      ; its red title, the part that blinks
 global BannerBlinks  := 0      ; colour changes left until it stops blinking
 global LiveCaption   := 0      ; Gui of the live text window next to the indicator, 0 = not recording
 global LiveCaptionText := 0    ; its text control
+global MicrophonePending := false      ; the choice of the microphone has to be told to Windows yet
 
 if (ClaudeExe = "")
     ClaudeExe := FindClaudeExe()
@@ -120,7 +122,7 @@ if (WindowMode != "hidden" && WindowMode != "minimized" && WindowMode != "visibl
 
 TrimLog()
 A_IconTip := "claude-dictate (" (ConfigDir != "" ? ConfigDir : "default config") ")"
-CreateTrayMenu()      ; before StartClaudeWindow: ApplyWindowMode marks the menu
+CreateTrayMenu()      ; before StartClaudeWindow, so the menu is there while Claude Code starts
 OnExit CloseClaudeWindow   ; registered first, so any later failure still closes Claude Code
 
 ; The indicator shows "starting" during the slow part (starting Claude Code);
@@ -129,6 +131,7 @@ IndState.text := "… starting"
 IndState.color := "E0B050"
 CreateIndicator()
 WatchDisplayChanges()
+WatchMicrophones()
 KeepIndicatorOnTop()
 
 if !StartClaudeWindow() {
@@ -158,15 +161,19 @@ if (missing := WhatIsMissing())
 ; Right-click the tray icon or the indicator: profiles, window mode, autostart.
 ; Profiles come from [profiles] dir in dictate.ini (subfolders that have a
 ; .credentials.json); picking one restarts the core through the launcher.
+; Made anew whenever it is opened: microphones come and go, and the Windows default changes.
 CreateTrayMenu() {
     A_TrayMenu.Delete()
+    ; What is seldom changed opens to the side; its line tells what is chosen now.
+    profiles := Menu()
     for name, dir in ProfileList()
-        A_TrayMenu.Add("Profile: " name, ((d, *) => SwitchProfile(d)).Bind(dir))
-    A_TrayMenu.Check("Profile: " ProfileName())
-    A_TrayMenu.Add()
-    A_TrayMenu.Add("Claude window: visible",   (*) => ChooseWindowMode("visible"))
-    A_TrayMenu.Add("Claude window: minimized", (*) => ChooseWindowMode("minimized"))
-    A_TrayMenu.Add("Claude window: hidden",    (*) => ChooseWindowMode("hidden"))
+        AddChoice(profiles, name, name = ProfileName(), ((d, *) => SwitchProfile(d)).Bind(dir))
+    A_TrayMenu.Add(FitMenu("Profile: " ProfileName()), profiles)
+    windows := Menu()
+    for mode in ["visible", "minimized", "hidden"]
+        AddChoice(windows, mode, mode = WindowMode, ((m, *) => ChooseWindowMode(m)).Bind(mode))
+    A_TrayMenu.Add("Claude window: " WindowMode, windows)
+    A_TrayMenu.Add(FitMenu("Mic: " (WorkingMicrophone() || "default → " DefaultMicrophone())), MicrophoneMenu())
     A_TrayMenu.Add()
     A_TrayMenu.Add("Live typing", (*) => ToggleLiveTyping())   ; words go into the field while you speak
     A_TrayMenu.Add("Corrections: all at once", (*) => ChooseCorrections("whole"))
@@ -176,11 +183,17 @@ CreateTrayMenu() {
     A_TrayMenu.Add("Autostart", (*) => ToggleAutostart())   ; shortcut in the Startup folder
     A_TrayMenu.Add("Reload", (*) => Restart())   ; re-read this file, restart Claude Code
     A_TrayMenu.Add("Exit", (*) => ExitApp())
-    MarkWindowMode()
     MarkAutostart()
     MarkLiveTyping()
     MarkCorrections()
     MarkInputConsole()
+}
+
+AddChoice(toMenu, text, isChosen, onClick) {
+    text := StrReplace(text, "&", "&&")
+    toMenu.Add(text, onClick)
+    if isChosen
+        toMenu.Check(text)
 }
 
 ; Last folder name of the config dir, or "default".
@@ -294,16 +307,6 @@ ToggleInputConsole() {
     MarkInputConsole()
 }
 
-MarkWindowMode() {
-    for mode in ["visible", "minimized", "hidden"] {
-        item := "Claude window: " mode
-        if (mode = WindowMode)
-            A_TrayMenu.Check(item)
-        else
-            A_TrayMenu.Uncheck(item)
-    }
-}
-
 ; Menu choice: apply and remember in dictate.ini for the next starts.
 ChooseWindowMode(mode) {
     ApplyWindowMode(mode)
@@ -327,7 +330,6 @@ ApplyWindowMode(mode) {
                 WinHide "ahk_id " DictHwnd
         }
     }
-    MarkWindowMode()
 }
 
 ; ---- status indicator ---------------------------------------------
@@ -365,7 +367,7 @@ CreateIndicator() {
     Indicator.Show("NoActivate x" Round(x) " y" Round(y))
     StyleWindow(Indicator)
     OnMessage 0x0201, OnIndicatorMouseDown   ; WM_LBUTTONDOWN: dragging
-    Indicator.OnEvent("ContextMenu", (*) => A_TrayMenu.Show())   ; right-click: same menu as the tray icon
+    Indicator.OnEvent("ContextMenu", (*) => (CreateTrayMenu(), A_TrayMenu.Show()))   ; right-click: same menu as the tray icon
 }
 
 ; The common look of the indicator, the live text and the failure banner:
@@ -483,9 +485,13 @@ SetIndicator(text, color, resetMs := 0) {
 ; Idle. Yellow "↻ updated" after Claude Code updated itself: purely a hint,
 ; dictation keeps working, but the old version runs until a Reload (tray / indicator menu).
 ; Without a login or trust in the folder Claude Code cannot record: then it is never "ready".
+; Yellow "○ default mic" while the chosen microphone is not connected: it records from the
+; Windows default then, which may be far from you.
 IndicatorIdle() {
     if (missing := WhatIsMissing())
         SetIndicator(missing, "E05050")
+    else if (Microphone != "" && WorkingMicrophone() = "")
+        SetIndicator("○ default mic", "E0B050")
     else if ClaudeUpdated
         SetIndicator("↻ updated", "E0B050")
     else
@@ -824,6 +830,8 @@ MarkMicOn() {
     MicOnTick := A_TickCount
     ShowCountdown(RecLimitSec - (MicOnTick - RecStartTick) // 1000)
     session := ClaudeMicSession()
+    if MicrophonePending
+        SetTimer AssignMicrophone, -2000
     LogEvent("mic came on, REC shown " (MicOnTick - RecStartTick) " ms after the Space" (session ? ": " session.mic : ""))
 }
 
@@ -903,9 +911,6 @@ AudioCaptureSessions() {
         DllCall("ole32\CLSIDFromString", "str", "{77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F}", "ptr", managerIid)   ; IAudioSessionManager2
         meterIid := Buffer(16)
         DllCall("ole32\CLSIDFromString", "str", "{C02216F6-8C67-4B5B-9D00-D008E73E0064}", "ptr", meterIid)     ; IAudioMeterInformation
-        nameKey := Buffer(20)                                                                                   ; PKEY_Device_FriendlyName
-        DllCall("ole32\CLSIDFromString", "str", "{A45C254E-DF1C-4EFD-8020-67D146A850E0}", "ptr", nameKey)
-        NumPut("uint", 14, nameKey, 16)
         Loop deviceCount {
             deviceIndex := A_Index - 1
             try {
@@ -918,16 +923,7 @@ AudioCaptureSessions() {
                     ComCall(3, meter, "float*", &level := 0.0)                              ; GetPeakValue
                     peak := level
                 }
-                micName := "?"
-                try {
-                    store := ComValue(13, 0)
-                    ComCall(4, device, "uint", 0, "ptr*", store)                            ; OpenPropertyStore(STGM_READ)
-                    value := Buffer(24, 0)                                                  ; PROPVARIANT
-                    ComCall(5, store, "ptr", nameKey, "ptr", value)                         ; GetValue
-                    if (NumGet(value, 0, "ushort") = 31)                                    ; VT_LPWSTR
-                        micName := StrGet(NumGet(value, 8, "ptr"), "UTF-16")
-                    DllCall("ole32\PropVariantClear", "ptr", value)
-                }
+                micName := DeviceName(device)
                 manager := ComValue(13, 0)
                 ComCall(3, device, "ptr", managerIid, "uint", 23, "ptr", 0, "ptr*", manager)   ; Activate
                 sessions := ComValue(13, 0)
@@ -945,6 +941,229 @@ AudioCaptureSessions() {
         }
     }
     return list
+}
+
+; The name of a microphone as in the Windows sound settings, "?" if it cannot be read.
+DeviceName(device) {
+    name := "?"
+    try {
+        nameKey := Buffer(20)                                       ; PKEY_Device_FriendlyName
+        DllCall("ole32\CLSIDFromString", "str", "{A45C254E-DF1C-4EFD-8020-67D146A850E0}", "ptr", nameKey)
+        NumPut("uint", 14, nameKey, 16)
+        store := ComValue(13, 0)
+        ComCall(4, device, "uint", 0, "ptr*", store)                ; OpenPropertyStore(STGM_READ)
+        value := Buffer(24, 0)                                      ; PROPVARIANT
+        ComCall(5, store, "ptr", nameKey, "ptr", value)             ; GetValue
+        if (NumGet(value, 0, "ushort") = 31)                        ; VT_LPWSTR
+            name := StrGet(NumGet(value, 8, "ptr"), "UTF-16")
+        DllCall("ole32\PropVariantClear", "ptr", value)
+    }
+    return name
+}
+
+; ---- choosing the microphone --------------------------------------
+
+; Claude Code has no setting for it and records from the default microphone. Windows can
+; give one program a default of its own: the same as Settings > System > Sound > Volume
+; mixer > Input device. So the other programs keep theirs. Windows remembers it for
+; claude.exe, all its windows, also after a restart. While the chosen microphone is not
+; connected, Windows gives the usual default by itself.
+
+; The connected microphones: {name, id}.
+ConnectedMicrophones() {
+    list := []
+    try {
+        ; IMMDeviceEnumerator::EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)
+        deviceEnumerator := ComObject("{BCDE0395-E52F-467C-8E3D-C4579291692E}", "{A95664D2-9614-4F35-A746-DE8DB63617E6}")
+        devices := ComValue(13, 0)
+        ComCall(3, deviceEnumerator, "int", 1, "uint", 1, "ptr*", devices)
+        ComCall(3, devices, "uint*", &count := 0)
+        Loop count {
+            device := ComValue(13, 0)
+            ComCall(4, devices, "uint", A_Index - 1, "ptr*", device)        ; Item
+            ComCall(5, device, "ptr*", &idText := 0)                        ; GetId
+            id := StrGet(idText, "UTF-16")
+            DllCall("ole32\CoTaskMemFree", "ptr", idText)
+            list.Push({name: DeviceName(device), id: id})
+        }
+    }
+    return list
+}
+
+; The microphones under their full Windows names. The first item follows the Windows
+; default, whichever it is; it tells which one that is now. Checked is the one that really
+; records: while the chosen one is not connected, that is the default, and the chosen is grey.
+MicrophoneMenu() {
+    microphones := Menu(), working := WorkingMicrophone()
+    AddChoice(microphones, "default → " DefaultMicrophone(), working = "", (*) => ChooseMicrophone(""))
+    for mic in ConnectedMicrophones()       ; in the order Windows gives them: by their ids, always the same
+        AddChoice(microphones, mic.name, mic.name = working, ((name, *) => ChooseMicrophone(name)).Bind(mic.name))
+    if (Microphone != working) {
+        AddChoice(microphones, Microphone, false, (*) => 0)
+        microphones.Disable(StrReplace(Microphone, "&", "&&"))
+    }
+    return microphones
+}
+
+; The chosen microphone if it is connected, "" for the Windows default.
+WorkingMicrophone() {
+    for mic in ConnectedMicrophones()
+        if (mic.name = Microphone)
+            return Microphone
+    return ""
+}
+; A menu is as wide as its longest item, and the name of a microphone can be very long: from
+; MenuWidth pixels (at 100% scaling) on it ends in "…". The side menu has the whole name.
+FitMenu(text) {
+    static MenuWidth := 200, font := 0
+    if !font {
+        metrics := Buffer(504, 0), NumPut("uint", 504, metrics)                 ; NONCLIENTMETRICSW, lfMenuFont at 224
+        DllCall("SystemParametersInfoW", "uint", 0x29, "uint", 504, "ptr", metrics, "uint", 0)
+        font := DllCall("CreateFontIndirectW", "ptr", metrics.Ptr + 224, "ptr")
+    }
+    hdc := DllCall("GetDC", "ptr", 0, "ptr"), oldFont := DllCall("SelectObject", "ptr", hdc, "ptr", font, "ptr")
+    Fitting(part) {         ; how many of its letters fit
+        DllCall("gdi32\GetTextExtentExPointW", "ptr", hdc, "wstr", part, "int", StrLen(part), "int", MenuWidth * A_ScreenDPI // 96, "int*", &count := 0, "ptr", 0, "ptr", Buffer(8))
+        return count
+    }
+    if (Fitting(text) < StrLen(text)) {
+        text := SubStr(text, 1, Fitting(text))
+        while (Fitting(text "…") <= StrLen(text))
+            text := SubStr(text, 1, -1)
+        text := RTrim(text, " (") "…"
+    }
+    DllCall("SelectObject", "ptr", hdc, "ptr", oldFont), DllCall("ReleaseDC", "ptr", 0, "ptr", hdc)
+    return StrReplace(text, "&", "&&")
+}
+DefaultMicrophone() {
+    try {
+        device := ComValue(13, 0)
+        deviceEnumerator := ComObject("{BCDE0395-E52F-467C-8E3D-C4579291692E}", "{A95664D2-9614-4F35-A746-DE8DB63617E6}")
+        ComCall(4, deviceEnumerator, "int", 1, "int", 0, "ptr*", device)    ; GetDefaultAudioEndpoint(eCapture, eConsole)
+        return DeviceName(device)
+    }
+    return "none"
+}
+
+ChooseMicrophone(name) {
+    global Microphone := name
+    IniWrite name, StateIni, "settings", "microphone"
+    AssignMicrophone()
+    if MicrophonePending
+        OpenMicrophoneOnce()
+    if !Recording && !Busy && !FailureBanner
+        IndicatorIdle()
+}
+
+; Only for a choice made before the first recording since the start of Claude Code: Windows
+; does not take it yet (see AssignMicrophone). So Claude Code starts an empty recording, and
+; it is cancelled as soon as Windows has taken the choice. If that does not work out, the
+; choice waits for the first real recording. Busy: Ctrl+Space is ignored meanwhile.
+OpenMicrophoneOnce() {
+    global Busy
+    if (Recording || Busy || !ClaudeWindowAlive() || WhatIsMissing() != "")
+        return
+    Busy := true
+    try {
+        SetIndicator("… mic", "E0B050")
+        EmptyClaudeInput()
+        start := A_TickCount
+        SendToClaude("{Space}")
+        while (!MicInUse() && A_TickCount - start < 3000)
+            Sleep 50
+        while (MicrophonePending && MicInUse() && A_TickCount - start < 5000) {
+            Sleep 50
+            AssignMicrophone()
+        }
+        SendToClaude("{Escape}")
+        while (MicInUse() && A_TickCount - start < 7000)
+            Sleep 50
+        LogEvent("empty recording for the choice of the microphone, " (A_TickCount - start) " ms" (MicrophonePending ? ", Windows did not take it yet" : ""))
+    } finally
+        Busy := false
+}
+; A microphone was connected or disconnected. The messages come in bursts.
+WatchMicrophones() {
+    OnMessage 0x0219, (*) => SetTimer(MicrophonesChanged, -2000)    ; WM_DEVICECHANGE
+    OnMessage 0x0404, OnTrayIcon        ; AHK_NOTIFYICON: the mouse on the tray icon
+}
+
+OnTrayIcon(wParam, lParam, *) {
+    if (lParam = 0x0205)                ; WM_RBUTTONUP: AutoHotkey opens the menu right after this
+        CreateTrayMenu()
+}
+
+MicrophonesChanged() {
+    if (Microphone = "")
+        return
+    AssignMicrophone()
+    if !Recording && !Busy && !FailureBanner
+        IndicatorIdle()         ; "○ default mic" or no longer
+}
+
+; Tells Windows the chosen microphone for Claude Code. It is remembered here by its name:
+; Windows can give the same one a new id, after a driver update or in another USB port.
+; Windows refuses (E_INVALIDARG) for a program that has not used any sound since its start.
+; An earlier choice works all the same; for a new one see OpenMicrophoneOnce.
+AssignMicrophone() {
+    global MicrophonePending := false
+    if !ClaudePid
+        return
+    wanted := ""
+    for mic in ConnectedMicrophones()
+        if (mic.name = Microphone)
+            wanted := "\\?\SWD#MMDEVAPI#" mic.id "#{2eef81be-33fa-4800-9670-1cd474972c3f}"      ; DEVINTERFACE_AUDIO_CAPTURE
+    if (Microphone != "" && wanted = "") {
+        LogEvent("microphone not connected, Windows gives its default: " Microphone)
+        return
+    }
+    try {
+        policy := AudioPolicy()
+        if (AssignedMicrophone(policy) = wanted)
+            return
+        ; HSTRING, the string type of WinRT; 0 = no choice.
+        if (wanted != "")
+            DllCall("combase\WindowsCreateString", "wstr", wanted, "uint", StrLen(wanted), "ptr*", &text := 0, "hresult")
+        else
+            text := 0
+        for role in [0, 1]          ; eConsole, eMultimedia
+            ComCall(25, policy, "uint", ClaudePid, "int", 1, "int", role, "ptr", text)      ; SetPersistedDefaultAudioEndpoint(eCapture)
+        DllCall("combase\WindowsDeleteString", "ptr", text)
+        if (AssignedMicrophone(policy) != wanted)
+            throw Error("it was not taken over")
+        LogEvent("microphone for Claude Code: " (Microphone != "" ? Microphone : "the Windows default"))
+    } catch as e {
+        if (e is OSError && e.Number & 0xFFFFFFFF = 0x80070057) {
+            MicrophonePending := true
+            return
+        }
+        LogEvent("the microphone could not be chosen: " e.Message)
+        MsgBox "Windows did not accept the microphone. Choose it for Claude Code by hand:`nSettings > System > Sound > Volume mixer.", "claude-dictate", "Icon!"
+    }
+}
+AssignedMicrophone(policy) {
+    ComCall(26, policy, "uint", ClaudePid, "int", 1, "int", 0, "ptr*", &text := 0)          ; GetPersistedDefaultAudioEndpoint
+    id := text ? StrGet(DllCall("combase\WindowsGetStringRawBuffer", "ptr", text, "ptr", 0, "ptr"), "UTF-16") : ""
+    DllCall("combase\WindowsDeleteString", "ptr", text)
+    return id
+}
+
+; IAudioPolicyConfigFactory, the part of Windows behind the Volume mixer page. Microsoft does
+; not describe it; ids and order of its functions are as in EarTrumpet, the second id is of
+; Windows 10.
+AudioPolicy() {
+    className := "Windows.Media.Internal.AudioPolicyConfig"
+    DllCall("combase\WindowsCreateString", "wstr", className, "uint", StrLen(className), "ptr*", &text := 0, "hresult")
+    policy := ComValue(13, 0), iid := Buffer(16)
+    for id in ["{AB3D4648-E242-459F-B02F-541C70306324}", "{2A59116D-6C4F-45E0-A74F-707E3FEF9258}"] {
+        DllCall("ole32\CLSIDFromString", "str", id, "ptr", iid)
+        if (DllCall("combase\RoGetActivationFactory", "ptr", text, "ptr", iid, "ptr*", policy, "int") = 0)
+            break
+    }
+    DllCall("combase\WindowsDeleteString", "ptr", text)
+    if !policy.Ptr
+        throw Error("this Windows has no such setting")
+    return policy
 }
 
 ; Full path of the executable behind the running Claude Code process, as the
@@ -1125,6 +1344,8 @@ StartClaudeWindow() {
     }
     ClaudeStartPath := ClaudeImagePath()
     ClaudeUpdated := false
+    ; Only if it was ever chosen in the menu: else a choice made in the Windows settings stays.
+    global MicrophonePending := IniRead(StateIni, "settings", "microphone", "never") != "never"
     SetTimer CheckClaudeUpdate, 60000
     LogEvent("Claude Code started, console hwnd " DictHwnd ", pid " ClaudePid " (" ClaudeStartPath "), config " (ConfigDir != "" ? ConfigDir : "default") ", window " WindowMode ", power throttling " (throttlingOff ? "off" : "NOT turned off"))
     return true
