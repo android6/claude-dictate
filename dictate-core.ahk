@@ -16,7 +16,7 @@ DetectHiddenWindows true
 ;   Ctrl+Space   1st press: start recording
 ;                (the words go into the field while you speak)
 ;                2nd press: stop, the final text stays in the field
-;   Escape       only while recording: abort, take the words out again
+;   Escape       only until the text is in: abort, take the words out again
 ;
 ; Exiting the script (tray icon -> Exit) closes the Claude Code window.
 ; ------------------------------------------------------------------
@@ -27,7 +27,7 @@ global StateIni    := A_ScriptDir "\dictate.ini"
 OnError ShowErrorOnce
 global ClaudeExe         := Cfg("claudeExe", "")            ; "" = look up claude.exe in PATH
 global HotkeyToggle      := Cfg("hotkey", "^Space")         ; start / stop and paste
-global HotkeyCancel      := Cfg("cancelKey", "Escape")      ; abort, only while recording
+global HotkeyCancel      := Cfg("cancelKey", "Escape")      ; abort, only until the text is in
 global WindowMode        := Cfg("windowMode", "minimized")   ; hidden | minimized | visible
 global ClaudeDebugFile   := Cfg("claudeDebugFile", "")      ; "" = Claude Code writes no debug log
 global IndicatorXPercent := Cfg("indicatorXPercent", 90)
@@ -59,6 +59,7 @@ global LogFile     := A_ScriptDir "\dictate.log"      ; shared with the hook
 global DictHwnd    := 0        ; window handle of the Claude Code console
 global Recording   := false
 global Busy        := false    ; a stopped recording is being collected and pasted
+global Cancelled   := false    ; Escape was pressed: a text that still comes is thrown away
 global RecStartTick := 0       ; A_TickCount when the current recording started
 global MicSeen     := false    ; the microphone was observed in use during this recording
 global LiveText    := ""       ; the words Claude Code last showed in its input during this recording
@@ -72,7 +73,6 @@ global ClaudeUpdated := false  ; Claude Code replaced its binary while running; 
 global TargetHwnd  := 0
 global LiveTyped   := ""       ; what live typing has put into the field during this recording
 global OurField       := 0        ; the field of this recording: its text before, in and after our part (see PutWords)
-global UserKeyTick := 0        ; A_TickCount of the last key the user pressed
 global CorrectionWay := ""     ; how the words of this recording go in, for the log
 global PendingText := ""       ; the final text of a recording that ended in another window
 global LiveObstacle := ""      ; why the words cannot go into the field, for the log
@@ -130,7 +130,6 @@ IndState.color := "E0B050"
 CreateIndicator()
 WatchDisplayChanges()
 KeepIndicatorOnTop()
-WatchUserKeys()
 
 if !StartClaudeWindow() {
     MsgBox "Could not start the Claude Code window.", "claude-dictate", "Iconx"
@@ -140,15 +139,12 @@ if !StartClaudeWindow() {
 IndicatorIdle()
 
 ; Hotkeys come from dictate.ini (AutoHotkey notation: ^ Ctrl, + Shift, ! Alt, # Win).
-; The cancel key is registered only while a recording is running (Recording = true);
-; outside of that window it does not exist and reaches the app as usual.
+; The cancel key is switched on only for a dictation, see CatchCancelKey.
 try {
     ; Not a hook hotkey ("$"): the hook hides the Space from other programs, they
     ; see bare Ctrl presses, and a translator that opens on a double Ctrl does so.
     Hotkey HotkeyToggle, (*) => ToggleDictation()
-    HotIf (*) => Recording
-    Hotkey HotkeyCancel, (*) => CancelDictation()
-    HotIf
+    Hotkey "$" HotkeyCancel, (*) => OnCancelKey(), "Off"
 } catch as e {
     MsgBox "Bad hotkey in dictate.ini: " e.Message, "claude-dictate", "Iconx"
     ExitApp
@@ -338,8 +334,9 @@ ApplyWindowMode(mode) {
 
 CreateIndicator() {
     global Indicator, IndText
-    ; -Caption: no frame; +ToolWindow: no taskbar button.
-    Indicator := Gui("+AlwaysOnTop -Caption +ToolWindow +Owner", "claude-dictate indicator")
+    ; -Caption: no frame; +ToolWindow: no taskbar button; WS_EX_NOACTIVATE (0x08000000): a click
+    ; leaves the cursor in your field, as in gisper's overlay, and the words go on there.
+    Indicator := Gui("+AlwaysOnTop -Caption +ToolWindow +Owner +E0x08000000", "claude-dictate indicator")
     Indicator.BackColor := "1E1E1E"
     Indicator.MarginX := 10
     Indicator.MarginY := 5
@@ -367,8 +364,7 @@ CreateIndicator() {
     }
     Indicator.Show("NoActivate x" Round(x) " y" Round(y))
     StyleWindow(Indicator)
-    OnMessage 0x0201, OnIndicatorMouseDown   ; WM_LBUTTONDOWN: start dragging
-    OnMessage 0x0232, OnIndicatorMoved       ; WM_EXITSIZEMOVE: drag finished
+    OnMessage 0x0201, OnIndicatorMouseDown   ; WM_LBUTTONDOWN: dragging
     Indicator.OnEvent("ContextMenu", (*) => A_TrayMenu.Show())   ; right-click: same menu as the tray icon
 }
 
@@ -383,25 +379,33 @@ StyleWindow(window, opacity := IndicatorOpacity) {
     try DllCall("dwmapi\DwmSetWindowAttribute", "ptr", window.Hwnd, "uint", 34, "uint*", IndicatorBorder, "uint", 4)
 }
 
-; Left button on the indicator: let Windows drag it as if by its title bar.
-OnIndicatorMouseDown(wParam, lParam, msg, hwnd) {
-    if (hwnd != Indicator.Hwnd)
-        return
-    PostMessage 0x00A1, 2, 0, , Indicator      ; WM_NCLBUTTONDOWN, HTCAPTION
-}
-
-; Drag finished: remember where it landed, in pixels of the whole desktop.
+; Left button on the indicator: it follows the mouse until the button is let go of. Not
+; dragged by Windows as if by a title bar: that makes the window active.
+; Then the place is remembered, in pixels of the whole desktop.
 ; Not relative to the primary screen: a screen left of it has negative
 ; coordinates, and clamping those to the primary screen stuck the indicator
 ; to its left edge.
-OnIndicatorMoved(wParam, lParam, msg, hwnd) {
+OnIndicatorMouseDown(wParam, lParam, msg, hwnd) {
     if (hwnd != Indicator.Hwnd)
         return
+    CoordMode "Mouse", "Screen"
+    MouseGetPos &startX, &startY
     WinGetPos &x, &y, , , Indicator
-    IniWrite x, StateIni, "indicator", "x"
-    IniWrite y, StateIni, "indicator", "y"
+    dx := 0, dy := 0
+    while GetKeyState("LButton", "P") {
+        MouseGetPos &mouseX, &mouseY
+        if (mouseX - startX != dx || mouseY - startY != dy) {
+            dx := mouseX - startX, dy := mouseY - startY
+            ; SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE (0x15)
+            DllCall("SetWindowPos", "ptr", hwnd, "ptr", 0, "int", x + dx, "int", y + dy, "int", 0, "int", 0, "uint", 0x15)
+        }
+        Sleep 10
+    }
+    if (dx || dy) {
+        IniWrite x + dx, StateIni, "indicator", "x"
+        IniWrite y + dy, StateIni, "indicator", "y"
+    }
 }
-
 ; Whether the indicator at x, y shows at least 20 px of itself both ways on
 ; one of the connected screens: enough to see it and grab it. The check is the
 ; one in gisper's overlay, made per screen rather than on the box around all
@@ -735,6 +739,7 @@ CancelFailedRecording(label, reason) {
     global Recording
     Recording := false
     StopRecClock()
+    CatchCancelKey(false)
     SendToClaude("{Escape}")
     ShowFailure(label)
     LogEvent(reason ", recording cancelled")
@@ -1007,6 +1012,7 @@ RecTick() {
         return
     } else if (elapsed >= (SpaceRepeated ? 2 : 5)) {
         StopRecClock()
+        CatchCancelKey(false)
         global Recording := false
         ; Before the Escape: what Claude Code shows and who holds the microphone,
         ; to tell "the Space did not start a recording" from "the recording was
@@ -1265,11 +1271,12 @@ ToggleDictation() {
             return
         }
         EmptyClaudeInput()
-        global LiveTyped := "", LiveInField := false, LiveObstacle := "", PendingText := "", CorrectionWay := "", OurField := 0
+        global LiveTyped := "", LiveInField := false, LiveObstacle := "", PendingText := "", CorrectionWay := "", OurField := 0, Cancelled := false
         SendToClaude("{Space}")
         spaceMs := A_TickCount - pressTick
         Recording := true
         StartRecClock()
+        CatchCancelKey(true)
         LogEvent("recording started, target window " TargetHwnd " (" TargetTitle() "); hotkey seen " sinceKey " ms after the last key event, Space sent after " spaceMs " ms")
     } else {
         LogEvent("stop requested by hotkey")
@@ -1404,7 +1411,7 @@ ReadAndWrite(text, &obstacle) {
     part := WithUserChange(LiveTyped, OurField.spoken, text)
     stopped := OurField.spoken !== OurField.part
     if (part !== OurField.part || LiveTyped = "") {
-        if (A_TickCount - UserKeyTick < 400)
+        if UserIsTyping()
             obstacle := "you are typing"
         else if (now.exact && !OurField.typed && !IsPresent(now))
             obstacle := "the field has just changed"
@@ -1773,10 +1780,11 @@ FocusedWindow() {
 }
 
 ; Whether you hold a modifier key, as you do for Ctrl+Space. Nothing is typed then:
-; see TellWindow.
+; see TellWindow. Windows is asked, not GetKeyState(key, "P"): that one knows only the
+; keys pressed since the keyboard hook came on, and it comes on while you hold Ctrl.
 ModifierHeld() {
-    for key in ["Ctrl", "Shift", "Alt", "LWin", "RWin"]
-        if GetKeyState(key, "P")
+    for key in [0x11, 0x10, 0x12, 0x5B, 0x5C]           ; Ctrl, Shift, Alt, left and right Win
+        if (DllCall("GetAsyncKeyState", "int", key, "short") < 0)
             return true
     return false
 }
@@ -1789,26 +1797,14 @@ WaitModifiersReleased() {
     Sleep 50        ; the window learns of the release only when it takes it from its queue
 }
 
-; The keys of the user, told by Windows without holding them back (raw input). While
-; you type, no text is written: a letter the field has not told yet would be lost.
-; Keys sent by programs have no keyboard (handle 0) and do not count.
-WatchUserKeys() {
-    device := Buffer(16, 0)
-    NumPut("ushort", 1, "ushort", 6, "uint", 0x100, "ptr", A_ScriptHwnd, device)    ; keyboard, RIDEV_INPUTSINK
-    DllCall("RegisterRawInputDevices", "ptr", device, "uint", 1, "uint", 16)
-    OnMessage(0xFF, OnUserKey)      ; WM_INPUT
+; Whether you are typing. No text is written then: a letter the field has not told yet
+; would be lost. Told by the keyboard hook that catches Escape (see CatchCancelKey); keys sent by programs do
+; not count, and Escape itself does not, either: after it the words go at once.
+; Not by raw input: with that Windows does not call the hook of a program while one of the
+; program's own windows is active. On 2026-12-24 no Escape was caught after a click on the indicator.
+UserIsTyping() {
+    return !Cancelled && A_TimeIdleKeyboard < 400
 }
-
-OnUserKey(wParam, lParam, *) {
-    global UserKeyTick
-    input := Buffer(64, 0), size := 64
-    DllCall("GetRawInputData", "ptr", lParam, "uint", 0x10000003, "ptr", input, "uint*", &size, "uint", 24)     ; RID_INPUT
-    key := NumGet(input, 30, "ushort")          ; its virtual key code
-    isModifier := key >= 0x10 && key <= 0x12 || key = 0x5B || key = 0x5C       ; Shift, Ctrl, Alt, Win: no letter yet
-    if (NumGet(input, 8, "ptr") && !isModifier)
-        UserKeyTick := A_TickCount
-}
-
 ; The same as TextChanges, but your own line breaks and emoji among the words are never
 ; erased and typed again: a browser drops a typed line break, and one Backspace takes a
 ; whole flag. Dictation has none of them, so they are the same in both texts, and only
@@ -1920,19 +1916,21 @@ InsertFinal(text) {
     start := A_TickCount, done := false        ; the program can tell the last words a moment later
     Loop {
         away := LiveTyped = "" && WinExist("A") != TargetHwnd
-        if (away || (done := PutWords(text, &obstacle)))
+        if (away || Cancelled || (done := PutWords(text, &obstacle)))
             break
         Sleep 20
     } until (A_TickCount - start > 1000 && obstacle != "you are typing" || LiveTyped = "" && !ReadField(&unread))
     Critical wasCritical
+    Sleep -1                                   ; an Escape pressed meanwhile gets through now
     if done
         return true
-    if away
+    if (away || Cancelled)
         return false
     LogEvent("the final text cannot go into the field: " obstacle)
     if (LiveTyped = "")
         return PasteText(text)
     PendingText := text
+    InstallKeybdHook true       ; it tells whether you are typing, also after the recording
     SetTimer FinishPending, 200
     return false
 }
@@ -1941,15 +1939,14 @@ InsertFinal(text) {
 ; forgets it.
 FinishPending() {
     global PendingText
-    if (PendingText = "" || Recording || Busy) {
-        SetTimer FinishPending, 0
-        return
+    if (PendingText != "" && !Recording && !Busy) {
+        if !PutWords(PendingText, &obstacle)
+            return
+        LogEvent("the final text is in now, field check: " FieldCheck(PendingText))
+        PendingText := ""
     }
-    if !PutWords(PendingText, &obstacle)
-        return
-    LogEvent("the final text is in now, field check: " FieldCheck(PendingText))
-    PendingText := ""
     SetTimer FinishPending, 0
+    InstallKeybdHook false      ; while recording it stays on for Escape
 }
 
 ; For the log: whether the field now holds the text that was put in, line breaks not
@@ -1980,7 +1977,7 @@ EraseTyped() {
     if (now && now.text == OurField.written)
         MoveCursorAndBack(now, OurField.written, StrLen(OurField.before OurField.part))
     start := A_TickCount
-    while (!PutWords(replaced, &obstacle) && (A_TickCount - start < 1000 || obstacle = "you are typing"))
+    while (!PutWords(replaced, &obstacle) && A_TickCount - start < 1000)
         Sleep 20
     LiveTyped := ""
 }
@@ -2410,6 +2407,7 @@ EndOf(field, range) {
 ; new recording on top (it would take over TargetHwnd and delete the hook file).
 ; The countdown and the self-stop paths run from the RecTick timer, which a
 ; hotkey can interrupt, so the per-hotkey thread limit does not cover them.
+; Escape is caught until Busy ends, too: see OnCancelKey.
 FinishDictation() {
     global Recording, Busy
     Recording := false
@@ -2438,8 +2436,10 @@ FinishDictation() {
         } else
             LogEvent("mic already off, Space not sent")
         DeliverText(WaitForTextOrEnter(6000, 6000), "No text")
-    } finally
+    } finally {
+        CatchCancelKey(false)
         Busy := false
+    }
 }
 
 ; The microphone went off on its own and no file has arrived yet.
@@ -2451,8 +2451,10 @@ ClaudeStoppedItself() {
         LogEvent("mic went off by itself")
         SetIndicator("… process", "E0B050")
         DeliverText(WaitForTextOrEnter(2500, 3000), "No speech")
-    } finally
+    } finally {
+        CatchCancelKey(false)
         Busy := false
+    }
 }
 
 ; Claude Code ended the recording and submitted without our second Space.
@@ -2464,8 +2466,10 @@ ClaudeSubmittedItself() {
         LogEvent("Claude Code submitted by itself")
         SetIndicator("… process", "E0B050")
         DeliverText(WaitForText(2000), "No text")
-    } finally
+    } finally {
+        CatchCancelKey(false)
         Busy := false
+    }
 }
 
 ; Claude Code auto-submits transcripts of 3+ words on the second Space. Shorter
@@ -2485,8 +2489,13 @@ WaitForTextOrEnter(firstMs, secondMs) {
 ; Pastes the text if there is any, otherwise shows the failure banner.
 ; Every way a recording ends comes here, except a cancel. If the final
 ; transcript never came, the words shown while recording are what recognition
-; heard; without them the speech is lost.
+; heard; without them the speech is lost. After an Escape meanwhile nothing is
+; pasted; the text was waited for all the same, or it would turn up in the next recording.
 DeliverText(text, errorLabel) {
+    if Cancelled {
+        LogEvent("thrown away: " StrLen(text) " chars, cancelled by Escape")
+        return
+    }
     if (text = "" && LiveText != "") {
         LogEvent("no final text, pasting the " StrLen(LiveText) " chars shown while recording")
         text := LiveText
@@ -2500,7 +2509,10 @@ DeliverText(text, errorLabel) {
         return
     }
     typedLive := StrLen(LiveTyped)
-    if !InsertFinal(text) {
+    inserted := InsertFinal(text)
+    if Cancelled
+        return
+    if !inserted {
         LogEvent("not inserted: the " StrLen(text) " chars are in the Claude Code window")
         SetIndicator("in Claude", "E0B050", 4000)
         return
@@ -2509,7 +2521,8 @@ DeliverText(text, errorLabel) {
     catch
         title := "?"
     LogEvent("inserted " StrLen(text) " chars, typed live: " typedLive ", field check: " FieldCheck(text) ", now in " title)
-    SetIndicator("✓ pasted", "60C060", 1500)
+    if !Cancelled
+        SetIndicator("✓ pasted", "60C060", 1500)
 }
 
 ; Ctrl+U: erases to the start of the line. Not Backspaces: the console takes about 150
@@ -2661,21 +2674,52 @@ LogMicDiagnostics() {
         LogEvent("console: " line)
 }
 
+; Escape is caught above the chat you dictate into, by the keyboard hook ("$"), and
+; swallowed: the chat would stop the model at it. Done as in gisper: the hook comes on
+; with every recording and goes as soon as the text is in, and while it is there every
+; bare Escape is ours. No condition (HotIf) in it: for that the hook asks the script at
+; every press, and without an answer the Escape goes to the chat and leaves no trace.
+; It works whatever window is active, see UserIsTyping for the one exception there was.
+; Not without the hook either (RegisterHotKey): only one program can have a key that way.
+; Ctrl+Shift+Escape and the like go through as usual.
+CatchCancelKey(on) {
+    Hotkey "$" HotkeyCancel, on ? "On" : "Off"
+}
+
+; While recording, Escape ends it. After the stop, while the text is still being
+; collected and pasted, the words are taken out at once, and the text is thrown away
+; when it comes (see DeliverText).
+OnCancelKey() {
+    global Cancelled, PendingText
+    LogEvent("Escape caught while " (Recording ? "recording" : Busy ? "the text is collected" : "nothing is going on"))
+    if Recording
+        CancelDictation()
+    else if Busy {
+        Cancelled := true
+        PendingText := ""
+        SetIndicator("✕ ESC", "E0A040", 1500)
+        EraseTyped()
+    }
+}
+
 ; Escape inside Claude Code aborts the recording: nothing is submitted,
 ; the hook does not run. Verified by hand on 2.1.257.
 ; Busy as in FinishDictation: taking the words out can last a second.
 CancelDictation() {
-    global Recording, Busy
+    global Recording, Busy, Cancelled
     Recording := false
     Busy := true
+    Cancelled := true
     try {
         StopRecClock()
         SendToClaude("{Escape}")
+        SetIndicator("✕ ESC", "E0A040", 1500)       ; at once: taking the words out can last a second
         EraseTyped()
         LogEvent("cancelled by Escape")
-        SetIndicator("✕ ESC", "E0A040", 1500)
-    } finally
+    } finally {
+        CatchCancelKey(false)
         Busy := false
+    }
 }
 
 WaitForText(timeoutMs) {

@@ -37,7 +37,7 @@ off the taskbar, too. The script does not start with Windows by itself; `Autosta
 |---|---|
 | Ctrl+Space | start |
 | Ctrl+Space again | finish, the final text is in the field |
-| Escape while recording | cancel, the dictated words are taken out |
+| Escape while recording and until the text is in | cancel, the dictated words are taken out; the chat does not get this Escape |
 
 - **Start speaking when `● REC` lights up.** Usually that is a fraction of a second; what is said earlier is lost.
 - **You can type meanwhile.** Your letters stay where they are, the next words come after them.

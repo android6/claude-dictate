@@ -87,7 +87,7 @@ another. So after every move `FitRange` reads the text before the place and in i
 the letters are the same.
 
 While Ctrl, Shift, Alt or Win is held the next message waits: with Ctrl a browser drops spaces, digits
-and Latin letters, and Backspace erases a word. These keys themselves do not count as typing.
+and Latin letters, and Backspace erases a word.
 
 The small window with the live text comes up only if the reason to wait lasts: not while the user is
 typing, and not for a single reading.

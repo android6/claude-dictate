@@ -87,3 +87,11 @@ On every later start the launcher takes the first that applies:
     Explorer restarting, a monitor going away) while its "always on top" flag stays set.
     So every time any window comes to the foreground, the script puts the indicator back
     on top (`SetWinEventHook`, `EVENT_SYSTEM_FOREGROUND`); the focus is not touched.
+11. Escape is caught by a keyboard hook, above the chat, and swallowed: otherwise it would stop
+    the model. The hook comes on with every recording and goes as soon as the text is in; while it
+    is there, every Escape without modifiers cancels the dictation. Each one caught is logged:
+    `Escape caught`. Not `RegisterHotKey`: only one program can have a key that way.
+    Ctrl+Shift+Escape goes through as usual.
+    It does not matter which window is active. The same hook tells whether the user is typing
+    (`A_TimeIdleKeyboard`). Not raw input: with that Windows does not call the hook while a window
+    of the script itself is active, and after a click on the indicator no Escape was caught.
