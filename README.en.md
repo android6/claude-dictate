@@ -41,6 +41,7 @@ off the taskbar, too. The script does not start with Windows by itself; `Autosta
 
 - **Start speaking when `● REC` lights up.** Usually that is a fraction of a second; what is said earlier is lost.
 - **You can type meanwhile.** Your letters stay where they are, the next words come after them.
+- **In the Claude Code window opened by the dictation** Ctrl+Space does not start a recording.
 - **You selected text in the field.** The words wait until nothing is selected.
 - **You went to another window or chat.** The words wait and go in when you are back in the field.
 - **You sent the message without finishing.** The recording goes on, but nothing more goes in until

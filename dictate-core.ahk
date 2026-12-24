@@ -1250,6 +1250,12 @@ ToggleDictation() {
     if Busy
         return      ; the previous recording is still being collected and pasted
     if !Recording {
+        ; In the dictation console itself there is nothing to dictate into: its input is
+        ; what the words come from. A recording started elsewhere can be stopped there.
+        if (DictHwnd && WinExist("A") = DictHwnd) {
+            LogEvent("not started: the Claude Code window of the dictation is active")
+            return
+        }
         HideFailure()
         pressTick := A_TickCount
         ; Time since the last keyboard or mouse event, normally the hotkey
