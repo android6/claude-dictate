@@ -43,7 +43,8 @@ off the taskbar, too. The script does not start with Windows by itself; `Autosta
 - **You can type meanwhile.** Your letters stay where they are, the next words come after them.
 - **You selected text in the field.** The words wait until nothing is selected.
 - **You went to another window or chat.** The words wait and go in when you are back in the field.
-- **You sent the message without finishing.** Nothing more goes in until the next recording.
+- **You sent the message without finishing.** The recording goes on, but nothing more goes in until
+  the next one. Stop it with Escape.
 - **Ctrl+Z** takes the dictation back like ordinary typing.
 - Claude Code ends a recording by itself after a minute without words and after 10 minutes. The
   text is inserted then, too. Before version 2.1.332: after 15 seconds and after 2 minutes.
